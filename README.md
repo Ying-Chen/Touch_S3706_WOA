@@ -55,7 +55,13 @@ Build Tools is enough; the Visual Studio IDE is not needed. Required pieces:
 
 `build.ps1` finds `msbuild.exe` with vswhere and the kit root from the registry,
 then picks the newest version that contains both `Include\<ver>\km` and
-`Lib\<ver>\km\<arch>` (so an SDK-only version is never selected).
+`Lib\<ver>\km\<arch>` (so an SDK-only version is never selected) and prefers the
+64-bit MSBuild.
+
+> WDK 26100 ships `InfVerif.dll` only for x64/arm64. The 32-bit
+> `MSBuild\Current\Bin\MSBuild.exe` fails with
+> `Unable to load DLL 'x86\InfVerif.dll'`, so the script uses
+> `MSBuild\Current\Bin\amd64\MSBuild.exe` when it exists.
 
 `build.ps1` imports the EWDK environment (`LaunchBuildEnv.cmd`), locates
 `msbuild.exe`, picks the installed SDK version, builds ARM64 Release into

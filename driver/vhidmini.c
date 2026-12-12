@@ -1929,7 +1929,6 @@ OnInterruptIsr(
 --*/
 {
     BOOLEAN fInterruptRecognized = TRUE;
-    UINT8 touchCount;
     WDFDEVICE device;
     PDEVICE_CONTEXT pDevice;
     NTSTATUS status;

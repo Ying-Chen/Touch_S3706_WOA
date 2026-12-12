@@ -106,20 +106,34 @@ function Import-Environment([string]$LaunchCmd) {
 }
 
 function Find-MSBuild {
-    $cmd = Get-Command msbuild.exe -ErrorAction SilentlyContinue
-    if ($cmd) { return $cmd.Source }
+    # WDK 26100 ships InfVerif.dll only for x64/arm64. The default
+    # MSBuild\Current\Bin\MSBuild.exe is 32-bit and fails with
+    # "Unable to load DLL 'x86\InfVerif.dll'", so prefer the 64-bit one.
+    $candidates = @()
 
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
     if (Test-Path -LiteralPath $vswhere) {
-        $path = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild `
-            -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
-        if ($path -and (Test-Path -LiteralPath $path)) { return $path }
+        $root = & $vswhere -latest -products * -property installationPath
+        if ($root) {
+            $hostArch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
+            $candidates += (Join-Path $root "MSBuild\Current\Bin\$hostArch\MSBuild.exe")
+            $candidates += (Join-Path $root 'MSBuild\Current\Bin\MSBuild.exe')
+        }
     }
 
-    $guess = Get-ChildItem "${env:ProgramFiles}\Microsoft Visual Studio" -Recurse -Filter MSBuild.exe `
-        -ErrorAction SilentlyContinue | Where-Object { $_.FullName -like '*\MSBuild\Current\Bin\MSBuild.exe' } |
-        Select-Object -First 1
-    if ($guess) { return $guess.FullName }
+    if (Test-Path -LiteralPath "${env:ProgramFiles}\Microsoft Visual Studio") {
+        $candidates += @(Get-ChildItem "${env:ProgramFiles}\Microsoft Visual Studio" -Recurse -Filter MSBuild.exe `
+            -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -like '*\MSBuild\Current\Bin\amd64\MSBuild.exe' } |
+            Sort-Object FullName -Descending | ForEach-Object { $_.FullName })
+    }
+
+    $cmd = Get-Command msbuild.exe -ErrorAction SilentlyContinue
+    if ($cmd) { $candidates += $cmd.Source }
+
+    foreach ($path in $candidates) {
+        if ($path -and (Test-Path -LiteralPath $path)) { return $path }
+    }
 
     return $null
 }
@@ -173,13 +187,21 @@ if ($wdkRoot) {
 
 # When msbuild is launched outside a developer prompt, VCTargetsPath may be
 # unset; derive it from the VS installation so the .vcxproj imports resolve.
+# Walk up to the <VS>\MSBuild directory (works for both Bin\ and Bin\amd64\).
 if (-not $env:VCTargetsPath) {
-    $vsMsbuildRoot = Split-Path (Split-Path (Split-Path $msbuild -Parent) -Parent) -Parent
-    $vcRoot = Join-Path $vsMsbuildRoot 'Microsoft\VC'
-    if (Test-Path -LiteralPath $vcRoot) {
-        $toolset = Get-ChildItem -LiteralPath $vcRoot -Directory -Filter 'v1*' -ErrorAction SilentlyContinue |
-            Sort-Object Name -Descending | Select-Object -First 1
-        if ($toolset) { $env:VCTargetsPath = $toolset.FullName + '\' }
+    $dir = Split-Path $msbuild -Parent
+    while ($dir -and (Split-Path $dir -Leaf) -ne 'MSBuild') {
+        $parent = Split-Path $dir -Parent
+        if (-not $parent -or $parent -eq $dir) { break }
+        $dir = $parent
+    }
+    if ($dir -and (Split-Path $dir -Leaf) -eq 'MSBuild') {
+        $vcRoot = Join-Path $dir 'Microsoft\VC'
+        if (Test-Path -LiteralPath $vcRoot) {
+            $toolset = Get-ChildItem -LiteralPath $vcRoot -Directory -Filter 'v1*' -ErrorAction SilentlyContinue |
+                Sort-Object Name -Descending | Select-Object -First 1
+            if ($toolset) { $env:VCTargetsPath = $toolset.FullName + '\' }
+        }
     }
 }
 
