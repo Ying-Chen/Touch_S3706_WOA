@@ -61,8 +61,8 @@ jobs:
             Select-Object -First 1
           if (-not $inf) { throw 'syna_s3706.inf not found' }
           $text = Get-Content -LiteralPath $inf.FullName -Raw
-          if ($text -notmatch '10\.0\.\.\.16299') {
-            throw "INF does not carry the Windows 10 16299 decoration: $($inf.FullName)"
+          if ($text -notmatch '10\.0\.\.\.18362') {
+            throw "INF does not carry the Windows 10 18362 decoration: $($inf.FullName)"
           }
           if ($text -notmatch 'KmdfLibraryVersion\s*=\s*1\.15') {
             throw "INF is not stamped with KMDF 1.15: $($inf.FullName)"

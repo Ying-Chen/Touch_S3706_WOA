@@ -14,7 +14,7 @@ driver/
   vhidmini.h
   trace.h
   kmdf/
-    syna_s3706.inx            INF template (Win10 16299+, KMDF 1.15)
+    syna_s3706.inx            INF template (Win10 18362+, KMDF 1.15)
     syna_s3706.vcxproj
     syna_s3706.rc
     util.c
@@ -72,7 +72,7 @@ then picks the newest version that contains both `Include\<ver>\km` and
 - Hardware IDs: `ACPI\SYNA3706` and `ACPI\SYNA3910`
   (the second one lets this package load on firmware that still exposes the
   S3910 HID string).
-- `NT$ARCH$.10.0...16299` - Windows 10 1709 and later, Windows 11 included.
+- `NT$ARCH$.10.0...18362` - Windows 10 1903 and later, Windows 11 included.
 - `KmdfLibraryVersion` is stamped from `KMDF_VERSION_MINOR=15` in the project.
 
 ## RMI4 flow

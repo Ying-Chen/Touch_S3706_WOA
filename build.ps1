@@ -18,7 +18,7 @@
     Output: <repo>\out\<Configuration>\<Platform>\
         syna_s3706.sys, syna_s3706.inf, syna_s3706.cat (unless -NoCatalog)
 
-    The INF targets Windows 10 1709 (16299) and later; KMDF is pinned to 1.15.
+    The INF targets Windows 10 1903 (18362) and later; KMDF is pinned to 1.15.
 
 .PARAMETER EwdkRoot
     Root of the mounted/extracted EWDK ISO (the folder that has
