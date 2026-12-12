@@ -1,0 +1,83 @@
+name: build-driver
+
+on:
+  push:
+    paths:
+      - '**'
+      - '.github/workflows/build-driver.yml'
+  pull_request:
+    paths:
+      - '**'
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: 'Build configuration'
+        type: choice
+        options: [Release, Debug]
+        default: Release
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # windows-2022 already ships VS 2022 (C++ + ARM64 tools), WDK 26100 and
+    # SDK 22621/26100, so no toolchain installation step is needed.
+    runs-on: windows-2022
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -property installationPath
+          Write-Host "VS: $vs"
+          $kits = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots').KitsRoot10
+          Write-Host "KitsRoot10: $kits"
+          Get-ChildItem (Join-Path $kits 'Include') -Directory |
+            Where-Object { $_.Name -match '^10\.\d+\.\d+\.\d+$' } |
+            ForEach-Object {
+              "{0}  km={1}  lib={2}" -f $_.Name,
+                (Test-Path (Join-Path $kits "Include\$($_.Name)\km")),
+                (Test-Path (Join-Path $kits "Lib\$($_.Name)\km\arm64"))
+            }
+
+      - name: Build
+        shell: pwsh
+        env:
+          CONFIGURATION: ${{ github.event.inputs.configuration || 'Release' }}
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File ./build.ps1 `
+            -Platform ARM64 -Configuration $env:CONFIGURATION
+
+      - name: Verify Win10 package
+        shell: pwsh
+        run: |
+          $inf = Get-ChildItem ./out -Recurse -Filter syna_s3706.inf |
+            Select-Object -First 1
+          if (-not $inf) { throw 'syna_s3706.inf not found' }
+          $text = Get-Content -LiteralPath $inf.FullName -Raw
+          if ($text -notmatch '10\.0\.\.\.16299') {
+            throw "INF does not carry the Windows 10 16299 decoration: $($inf.FullName)"
+          }
+          if ($text -notmatch 'KmdfLibraryVersion\s*=\s*1\.15') {
+            throw "INF is not stamped with KMDF 1.15: $($inf.FullName)"
+          }
+          Write-Host "OK: $($inf.FullName)"
+          Select-String -LiteralPath $inf.FullName -Pattern 'NTARM64|KmdfLibraryVersion' |
+            ForEach-Object { $_.Line.Trim() }
+
+      - name: Upload driver package
+        uses: actions/upload-artifact@v4
+        with:
+          name: syna_s3706-arm64-${{ github.event.inputs.configuration || 'Release' }}
+          path: |
+            out/**/syna_s3706.sys
+            out/**/syna_s3706.inf
+            out/**/syna_s3706.cat
+          if-no-files-found: error
+          retention-days: 90
