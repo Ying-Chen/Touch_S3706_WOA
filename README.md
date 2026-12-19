@@ -130,13 +130,51 @@ trusts the `WoaTest` certificate (for example from the WinPE driver package's
 `sign.ps1`), use the PFX-secret path above with that same certificate so the
 touch driver is accepted without re-importing a new certificate.
 
+The driver's HID identity is now Synaptics S3706 (VID `0x06CB`, PID `0x3706`);
+the report descriptor is the 10-finger touchscreen (report ID `0x54`) with the
+`Contact Count Maximum` feature.
+
 ## INF
 
-- Hardware IDs: `ACPI\SYNA3706` and `ACPI\SYNA3910`
-  (the second one lets this package load on firmware that still exposes the
-  S3910 HID string).
+- Hardware ID: `ACPI\SYNA3706` (Synaptics S3706; the S3910 fallback was
+  removed).
+- INF provider: `Ying-Chen`; manufacturer: `Synaptics`; device:
+  `Synaptics S3706 Touchscreen Controller Device`.
+- HID attributes: VID `0x06CB`, PID `0x3706`, version `0x0100`.
 - `NT$ARCH$.10.0...18362` - Windows 10 1903 and later, Windows 11 included.
 - `KmdfLibraryVersion` is stamped from `KMDF_VERSION_MINOR=15` in the project.
+
+## Driver cleanup
+
+The vhidmini2 sample scaffolding that this driver inherited was removed:
+
+- vendor-defined control feature (`GetFeature`/`SetFeature` attribute
+  protocol), `WriteReport`, `SetOutputReport`,
+  `HIDMINI_INPUT_REPORT`/`HIDMINI_OUTPUT_REPORT`/`HIDMINI_CONTROL_INFO`, and
+  the unused vendor `GetInputReport` path;
+- the unused `EvtTimerFunc` timer, `DeviceData`, `OutputReport`, the
+  `SpbDeviceRead` helper, the registry report-descriptor hooks, the UMDF code
+  paths, and the S3910 `ACPI\SYNA3910` fallback;
+- the sample placeholder HID IDs/strings and the S3910/SPI leftovers.
+
+The touch HID path now:
+
+- returns the `Contact Count Maximum` feature via `GetFeature`/`SetFeature`;
+- returns the last 10-finger input report for `GET_INPUT_REPORT`;
+- completes HID read requests from the interrupt; no periodic timer is used;
+- uses the Synaptics/S3706 HID strings and the 0x06CB/0x3706 identity.
+
+## Reset GPIO and power
+
+The TSC1 `_CRS` now exposes the panel reset as a `GpioIo` on GIO0 pin 8, in
+addition to the I2C8 target and the GpioInt on pin 9. The driver parses the
+`GPIO_IO` connection, opens the resource-hub GPIO target, and toggles reset
+low for 1 ms and high for 200 ms before the RMI4 init. This follows the reset
+sequence used by the FT3658/STFingerTipS521 reference drivers.
+
+TSC1 `_PS0`/`_PS3`/`PGID`/`DBUF` and the PEP0/ABD power path are still present
+in the DSDT: they are the panel power path, not sample residue. Only the
+unused `Alias (PSUB, _SUB)` was removed.
 
 ## RMI4 flow
 
@@ -177,9 +215,9 @@ This matters in WinPE: the touch driver needs the I2C8 controller
 drivers loaded and started before touching the S3706. TSC1's `_DEP` only
 orders PnP start for devices that already exist; it does not load missing
 drivers or power the I2C bus. If those are missing, the driver now fails with
-Code 10 instead of hanging. If the panel is still held in reset (GPIO 8 is
-not handled yet), the RMI4 reads may return 0xFF and the driver will fail the
-same way.
+Code 10 instead of hanging. The driver now resets GPIO 8 from the TSC1
+`GpioIo` before RMI4 init; if the GPIO resource is absent the old behavior
+applies.
 
 ## Differences from the S3910 original
 
@@ -189,10 +227,29 @@ same way.
   status byte.
 - Dead TCM globals/struct removed.
 - INF retargeted to Windows 10, KMDF pinned to 1.15.
+- Vendor control feature/output-report/UMDF/timer/registry sample code
+  removed; HID identity set to Synaptics 0x06CB/0x3706 with Synaptics/S3706
+  HID strings.
+- Reset GPIO 8 added through TSC1 `GpioIo`; reset sequencing follows the
+  FT3658/STFingerTipS521 references.
 
 ## Not yet handled
 
-- Reset GPIO (GPIO 8) and power rails - the ACPI entry currently only provides
-  the interrupt, matching what the S3910 driver needed.
+- Panel power rails are still managed by the ACPI PEP0/ABD `_PS0`/`_PS3`
+  path; no separate power-rail GPIO is exposed.
 - Runtime resolution query (F12 query max_x/max_y); 1080x2340 is hard-coded.
 - Firmware update / sleep / wake gestures.
+
+## Reference drivers
+
+The rewrite was checked against the sources under `/home/yc/xbl`:
+
+- `atoll-synaptics-tcm-main` - same Synaptics/vhidmini HID family; confirms
+  report ID `0x54`, 10 fingers, and the `Contact Count Maximum` feature value
+  10.
+- `FT3658-Touch-main`, `STFingerTipS521-Touch-main-dev-Touch` - clean
+  Windows-on-ARM KMDF touch drivers; used for the GPIO reset
+  (`TchResetController`/`SetResetGPIO`) and the touch-power expectations.
+- `fts1ba90a_win-main`, `sw42000-touch-main`, `gtx9886-driver-main` - other
+  vhidmini-based touch drivers; confirm which sample scaffolding is
+  unnecessary for a real touchscreen.

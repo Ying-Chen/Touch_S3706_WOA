@@ -4,11 +4,11 @@ Copyright (C) Microsoft Corporation, All Rights Reserved.
 
 Module Name:
 
-    vhidmini.cpp
+    vhidmini.c
 
 Abstract:
 
-    This module contains the implementation of the driver
+    Synaptics S3706 touchscreen HID minidriver (I2C / RMI4).
 
 Environment:
 
@@ -23,58 +23,11 @@ BYTE g_F12_DataBase = 0;
 BYTE g_F01_DataBase = 0;
 BYTE g_F01_Ctrl01   = 0;
 
-typedef struct
-{
-    BYTE  reportId;                                 // Report ID = 0x54 (84) 'T'
-                                                       // Collection: TouchScreen
-    BYTE  DIG_TouchScreenContactCountMaximum;       // Usage 0x000D0055: Contact Count Maximum, Value = 0 to 8
-} featureReport54_t;
-
-typedef struct __declspec(align(2))
-{
-    BYTE  DIG_TouchScreenFingerState;               // Usage 0x000D0042: Tip Switch, Value = 0 to 1
-    BYTE  DIG_TouchScreenFingerContactIdentifier;   // Usage 0x000D0051: Contact Identifier, Value = 0 to 1
-    BYTE GD_TouchScreenFingerXL;                    // Usage 0x00010030: X, Value = 0 to 32767
-    BYTE GD_TouchScreenFingerXH;                    // Usage 0x00010030: X, Value = 0 to 32767
-    BYTE GD_TouchScreenFingerYL;                    // Usage 0x00010031: Y, Value = 0 to 32767
-    BYTE GD_TouchScreenFingerYH;                    // Usage 0x00010031: Y, Value = 0 to 32767
-}inputpoint;
-
-typedef struct __declspec(align(2))
-{
-    BYTE  reportId;                                 // Report ID = 0x54 (84) 'T'
-                                                       // Collection: TouchScreen Finger
-    BYTE points[60];
-
-    BYTE  DIG_TouchScreenContactCount;              // Usage 0x000D0054: Contact Count, Value = 0 to 8
-} inputReport54_t;
-
 //
-// This is the default report descriptor for the virtual Hid device returned
-// by the mini driver in response to IOCTL_HID_GET_REPORT_DESCRIPTOR.
+// Report descriptor for the Windows touchscreen (10 fingers) plus the
+// "Contact Count Maximum" feature report. Returned for
+// IOCTL_HID_GET_REPORT_DESCRIPTOR.
 //
-/*HID_REPORT_DESCRIPTOR       G_DefaultReportDescriptor[] = {
-    0x06,0x00, 0xFF,                // USAGE_PAGE (Vender Defined Usage Page)
-    0x09,0x01,                      // USAGE (Vendor Usage 0x01)
-    0xA1,0x01,                      // COLLECTION (Application)
-    0x85,CONTROL_FEATURE_REPORT_ID,    // REPORT_ID (1)
-    0x09,0x01,                         // USAGE (Vendor Usage 0x01)
-    0x15,0x00,                         // LOGICAL_MINIMUM(0)
-    0x26,0xff, 0x00,                   // LOGICAL_MAXIMUM(255)
-    0x75,0x08,                         // REPORT_SIZE (0x08)
-    0x96,(FEATURE_REPORT_SIZE_CB & 0xff), (FEATURE_REPORT_SIZE_CB >> 8), // REPORT_COUNT
-    0xB1,0x00,                         // FEATURE (Data,Ary,Abs)
-    0x09,0x01,                         // USAGE (Vendor Usage 0x01)
-    0x75,0x08,                         // REPORT_SIZE (0x08)
-    0x96,(INPUT_REPORT_SIZE_CB & 0xff), (INPUT_REPORT_SIZE_CB >> 8), // REPORT_COUNT
-    0x81,0x00,                         // INPUT (Data,Ary,Abs)
-    0x09,0x01,                         // USAGE (Vendor Usage 0x01)
-    0x75,0x08,                         // REPORT_SIZE (0x08)
-    0x96,(OUTPUT_REPORT_SIZE_CB & 0xff), (OUTPUT_REPORT_SIZE_CB >> 8), // REPORT_COUNT
-    0x91,0x00,                         // OUTPUT (Data,Ary,Abs)
-    0xC0,                           // END_COLLECTION
-};*/
-
 HID_REPORT_DESCRIPTOR       G_DefaultReportDescriptor[] = {
     0x05, 0x0D,     // (GLOBAL) USAGE_PAGE         0x000D Digitizer Device Page
     0x09, 0x04,     //   (LOCAL)USAGE              0x000D0004 Touch Screen(Application Collection)
@@ -100,11 +53,11 @@ HID_REPORT_DESCRIPTOR       G_DefaultReportDescriptor[] = {
     0x95, 0x01,     //       (GLOBAL)REPORT_COUNT       0x01 (1) Number of fields
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 8 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0x05, 0x01,     //       (GLOBAL)USAGE_PAGE         0x0001 Generic Desktop Page
-    0x26, 0x38, 0x04,   // (GLOBAL) LOGICAL_MAXIMUM    0x7FFF (1080)    //46 47
+    0x26, 0x38, 0x04,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (1080)    //46 47
     0x75, 0x10,     //       (GLOBAL)REPORT_SIZE        0x10 (16) Number of bits per field
     0x09, 0x30,     //       (LOCAL)USAGE              0x00010030 X(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
-    0x26, 0xCA, 0x08,   // (GLOBAL) LOGICAL_MAXIMUM    0x7FFF (2250)    //55 56
+    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (2340)    //55 56
     0x09, 0x31,     //       (LOCAL)USAGE              0x00010031 Y(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0xC0,           // (MAIN)   END_COLLECTION     Logical
@@ -127,11 +80,11 @@ HID_REPORT_DESCRIPTOR       G_DefaultReportDescriptor[] = {
     0x09, 0x51,     //       (LOCAL)USAGE              0x000D0051 Contact Identifier(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 8 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0x05, 0x01,     //       (GLOBAL)USAGE_PAGE         0x0001 Generic Desktop Page
-    0x26, 0x38, 0x04,   // (GLOBAL) LOGICAL_MAXIMUM    0x7FFF (1080)    //99 100
+    0x26, 0x38, 0x04,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (1080)    //99 100
     0x75, 0x10,     //       (GLOBAL)REPORT_SIZE        0x10 (16) Number of bits per field
     0x09, 0x30,     //       (LOCAL)USAGE              0x00010030 X(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
-    0x26, 0xCA, 0x08,   // (GLOBAL) LOGICAL_MAXIMUM    0x7FFF (2250)    //108 109
+    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (2340)    //108 109
     0x09, 0x31,     //       (LOCAL)USAGE              0x00010031 Y(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0xC0,           // (MAIN)   END_COLLECTION     Logical
@@ -154,11 +107,11 @@ HID_REPORT_DESCRIPTOR       G_DefaultReportDescriptor[] = {
     0x09, 0x51,     //       (LOCAL)USAGE              0x000D0051 Contact Identifier(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 8 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0x05, 0x01,     //       (GLOBAL)USAGE_PAGE         0x0001 Generic Desktop Page
-    0x26, 0x38, 0x04,   // (GLOBAL) LOGICAL_MAXIMUM    0x7FFF (1080)    //99 100
+    0x26, 0x38, 0x04,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (1080)    //99 100
     0x75, 0x10,     //       (GLOBAL)REPORT_SIZE        0x10 (16) Number of bits per field
     0x09, 0x30,     //       (LOCAL)USAGE              0x00010030 X(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
-    0x26, 0xCA, 0x08,   // (GLOBAL) LOGICAL_MAXIMUM    0x7FFF (2250)    //108 109
+    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (2340)    //108 109
     0x09, 0x31,     //       (LOCAL)USAGE              0x00010031 Y(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0xC0,           // (MAIN)   END_COLLECTION     Logical
@@ -181,11 +134,11 @@ HID_REPORT_DESCRIPTOR       G_DefaultReportDescriptor[] = {
     0x09, 0x51,     //       (LOCAL)USAGE              0x000D0051 Contact Identifier(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 8 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0x05, 0x01,     //       (GLOBAL)USAGE_PAGE         0x0001 Generic Desktop Page
-    0x26, 0x38, 0x04,   // (GLOBAL) LOGICAL_MAXIMUM    0x7FFF (1080)    //99 100
+    0x26, 0x38, 0x04,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (1080)    //99 100
     0x75, 0x10,     //       (GLOBAL)REPORT_SIZE        0x10 (16) Number of bits per field
     0x09, 0x30,     //       (LOCAL)USAGE              0x00010030 X(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
-    0x26, 0xCA, 0x08,   // (GLOBAL) LOGICAL_MAXIMUM    0x7FFF (2250)    //108 109
+    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (2340)    //108 109
     0x09, 0x31,     //       (LOCAL)USAGE              0x00010031 Y(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0xC0,           // (MAIN)   END_COLLECTION     Logical
@@ -208,11 +161,11 @@ HID_REPORT_DESCRIPTOR       G_DefaultReportDescriptor[] = {
     0x09, 0x51,     //       (LOCAL)USAGE              0x000D0051 Contact Identifier(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 8 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0x05, 0x01,     //       (GLOBAL)USAGE_PAGE         0x0001 Generic Desktop Page
-    0x26, 0x38, 0x04,   // (GLOBAL) LOGICAL_MAXIMUM    0x7FFF (1080)    //99 100
+    0x26, 0x38, 0x04,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (1080)    //99 100
     0x75, 0x10,     //       (GLOBAL)REPORT_SIZE        0x10 (16) Number of bits per field
     0x09, 0x30,     //       (LOCAL)USAGE              0x00010030 X(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
-    0x26, 0xCA, 0x08,   // (GLOBAL) LOGICAL_MAXIMUM    0x7FFF (2250)    //108 109
+    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (2340)    //108 109
     0x09, 0x31,     //       (LOCAL)USAGE              0x00010031 Y(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0xC0,           // (MAIN)   END_COLLECTION     Logical
@@ -235,11 +188,11 @@ HID_REPORT_DESCRIPTOR       G_DefaultReportDescriptor[] = {
     0x09, 0x51,     //       (LOCAL)USAGE              0x000D0051 Contact Identifier(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 8 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0x05, 0x01,     //       (GLOBAL)USAGE_PAGE         0x0001 Generic Desktop Page
-    0x26, 0x38, 0x04,   // (GLOBAL) LOGICAL_MAXIMUM    0x7FFF (1080)    //99 100
+    0x26, 0x38, 0x04,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (1080)    //99 100
     0x75, 0x10,     //       (GLOBAL)REPORT_SIZE        0x10 (16) Number of bits per field
     0x09, 0x30,     //       (LOCAL)USAGE              0x00010030 X(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
-    0x26, 0xCA, 0x08,   // (GLOBAL) LOGICAL_MAXIMUM    0x7FFF (2250)    //108 109
+    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (2340)    //108 109
     0x09, 0x31,     //       (LOCAL)USAGE              0x00010031 Y(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0xC0,           // (MAIN)   END_COLLECTION     Logical
@@ -262,11 +215,11 @@ HID_REPORT_DESCRIPTOR       G_DefaultReportDescriptor[] = {
     0x09, 0x51,     //       (LOCAL)USAGE              0x000D0051 Contact Identifier(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 8 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0x05, 0x01,     //       (GLOBAL)USAGE_PAGE         0x0001 Generic Desktop Page
-    0x26, 0x38, 0x04,   // (GLOBAL) LOGICAL_MAXIMUM    0x7FFF (1080)    //99 100
+    0x26, 0x38, 0x04,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (1080)    //99 100
     0x75, 0x10,     //       (GLOBAL)REPORT_SIZE        0x10 (16) Number of bits per field
     0x09, 0x30,     //       (LOCAL)USAGE              0x00010030 X(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
-    0x26, 0xCA, 0x08,   // (GLOBAL) LOGICAL_MAXIMUM    0x7FFF (2250)    //108 109
+    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (2340)    //108 109
     0x09, 0x31,     //       (LOCAL)USAGE              0x00010031 Y(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0xC0,           // (MAIN)   END_COLLECTION     Logical
@@ -289,11 +242,11 @@ HID_REPORT_DESCRIPTOR       G_DefaultReportDescriptor[] = {
     0x09, 0x51,     //       (LOCAL)USAGE              0x000D0051 Contact Identifier(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 8 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0x05, 0x01,     //       (GLOBAL)USAGE_PAGE         0x0001 Generic Desktop Page
-    0x26, 0x38, 0x04,   // (GLOBAL) LOGICAL_MAXIMUM    0x7FFF (1080)    //99 100
+    0x26, 0x38, 0x04,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (1080)    //99 100
     0x75, 0x10,     //       (GLOBAL)REPORT_SIZE        0x10 (16) Number of bits per field
     0x09, 0x30,     //       (LOCAL)USAGE              0x00010030 X(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
-    0x26, 0xCA, 0x08,   // (GLOBAL) LOGICAL_MAXIMUM    0x7FFF (2250)    //108 109
+    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (2340)    //108 109
     0x09, 0x31,     //       (LOCAL)USAGE              0x00010031 Y(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0xC0,           // (MAIN)   END_COLLECTION     Logical
@@ -316,11 +269,11 @@ HID_REPORT_DESCRIPTOR       G_DefaultReportDescriptor[] = {
     0x09, 0x51,     //       (LOCAL)USAGE              0x000D0051 Contact Identifier(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 8 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0x05, 0x01,     //       (GLOBAL)USAGE_PAGE         0x0001 Generic Desktop Page
-    0x26, 0x38, 0x04,   // (GLOBAL) LOGICAL_MAXIMUM    0x7FFF (1080)    //99 100
+    0x26, 0x38, 0x04,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (1080)    //99 100
     0x75, 0x10,     //       (GLOBAL)REPORT_SIZE        0x10 (16) Number of bits per field
     0x09, 0x30,     //       (LOCAL)USAGE              0x00010030 X(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
-    0x26, 0xCA, 0x08,   // (GLOBAL) LOGICAL_MAXIMUM    0x7FFF (2250)    //108 109
+    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (2340)    //108 109
     0x09, 0x31,     //       (LOCAL)USAGE              0x00010031 Y(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0xC0,           // (MAIN)   END_COLLECTION     Logical
@@ -343,11 +296,11 @@ HID_REPORT_DESCRIPTOR       G_DefaultReportDescriptor[] = {
     0x09, 0x51,     //       (LOCAL)USAGE              0x000D0051 Contact Identifier(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 8 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0x05, 0x01,     //       (GLOBAL)USAGE_PAGE         0x0001 Generic Desktop Page
-    0x26, 0x38, 0x04,   // (GLOBAL) LOGICAL_MAXIMUM    0x7FFF (1080)    //99 100
+    0x26, 0x38, 0x04,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (1080)    //99 100
     0x75, 0x10,     //       (GLOBAL)REPORT_SIZE        0x10 (16) Number of bits per field
     0x09, 0x30,     //       (LOCAL)USAGE              0x00010030 X(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
-    0x26, 0xCA, 0x08,   // (GLOBAL) LOGICAL_MAXIMUM    0x7FFF (2250)    //108 109
+    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (2340)    //108 109
     0x09, 0x31,     //       (LOCAL)USAGE              0x00010031 Y(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0xC0,           // (MAIN)   END_COLLECTION     Logical
@@ -363,7 +316,7 @@ HID_REPORT_DESCRIPTOR       G_DefaultReportDescriptor[] = {
 
 };
 
-featureReport54_t features = {0x54,10};
+featureReport54_t features = {TOUCH_REPORT_ID, 10};
 //
 // This is the default HID descriptor returned by the mini driver
 // in response to IOCTL_HID_GET_DEVICE_DESCRIPTOR. The size
@@ -417,40 +370,18 @@ Return Value:
 --*/
 {
     WDF_DRIVER_CONFIG       config;
-    WDF_OBJECT_ATTRIBUTES driverAttributes;
     NTSTATUS                status;
 
-#ifdef _KERNEL_MODE
-    //
-    // Opt-in to using non-executable pool memory on Windows 8 and later.
-    // https://msdn.microsoft.com/en-us/library/windows/hardware/hh920402(v=vs.85).aspx
-    //
     ExInitializeDriverRuntime(DrvRtPoolNxOptIn);
-#endif
 
     WDF_DRIVER_CONFIG_INIT(&config, EvtDeviceAdd);
 
-    WDF_OBJECT_ATTRIBUTES_INIT(&driverAttributes);
-    driverAttributes.EvtCleanupCallback = EvtDriverCleanup;
-
     status = WdfDriverCreate(DriverObject,
                             RegistryPath,
-                            &driverAttributes,
+                            WDF_NO_OBJECT_ATTRIBUTES,
                             &config,
                             WDF_NO_HANDLE);
-    if (!NT_SUCCESS(status)) {
-
-        goto Exit;
-    }
-Exit:
     return status;
-}
-VOID
-EvtDriverCleanup(
-    _In_ WDFOBJECT Object
-)
-{
-    UNREFERENCED_PARAMETER(Object);
 }
 NTSTATUS
 EvtDeviceAdd(
@@ -512,14 +443,13 @@ Return Value:
 
     deviceContext = GetDeviceContext(device);
     deviceContext->Device       = device;
-    deviceContext->DeviceData   = 0;
 
     hidAttributes = &deviceContext->HidDeviceAttributes;
     RtlZeroMemory(hidAttributes, sizeof(HID_DEVICE_ATTRIBUTES));
     hidAttributes->Size         = sizeof(HID_DEVICE_ATTRIBUTES);
-    hidAttributes->VendorID     = HIDMINI_VID;
-    hidAttributes->ProductID    = HIDMINI_PID;
-    hidAttributes->VersionNumber = HIDMINI_VERSION;
+    hidAttributes->VendorID     = SYNA3706_VID;
+    hidAttributes->ProductID    = SYNA3706_PID;
+    hidAttributes->VersionNumber = SYNA3706_VERSION;
 
     status = QueueCreate(device,
                          &deviceContext->DefaultQueue);
@@ -534,11 +464,10 @@ Return Value:
     }
 
     //
-    // Use default "HID Descriptor" (hardcoded). We will set the
-    // wReportLength memeber of HID descriptor when we read the
-    // the report descriptor either from registry or the hard-coded
-    // one.
+    // Use the built-in report descriptor/HID descriptor. Set them here so
+    // GET_REPORT_DESCRIPTOR works before D0Entry starts the I2C/RMI4 init.
     //
+    deviceContext->ReportDescriptor = G_DefaultReportDescriptor;
     deviceContext->HidDescriptor = G_DefaultHidDescriptor;
 
     status = STATUS_SUCCESS;
@@ -578,8 +507,6 @@ OnPrepareHardware(
     ULONG interruptIndex = 0;
     NTSTATUS status = STATUS_SUCCESS;
 
-    UNREFERENCED_PARAMETER(FxResourcesRaw);
-
     //
     // Parse the peripheral's resources.
     //
@@ -603,12 +530,10 @@ OnPrepareHardware(
             Type = pDescriptor->u.Connection.Type;
 
             //
-            // The S3706 touch controller is wired to I2C (I2C8 @ 0x20).
-            // Keep SPI accepted so the original vhidmini2 sample still works.
+            // The S3706 touch controller is on I2C8 at address 0x20.
             //
             if ((Class == CM_RESOURCE_CONNECTION_CLASS_SERIAL) &&
-                ((Type == CM_RESOURCE_CONNECTION_TYPE_SERIAL_I2C) ||
-                 (Type == CM_RESOURCE_CONNECTION_TYPE_SERIAL_SPI)))
+                (Type == CM_RESOURCE_CONNECTION_TYPE_SERIAL_I2C))
             {
                 if (fSpbResourceFound == FALSE)
                 {
@@ -619,6 +544,15 @@ OnPrepareHardware(
 
                     fSpbResourceFound = TRUE;
                 }
+            }
+            else if ((Class == CM_RESOURCE_CONNECTION_CLASS_GPIO) &&
+                     (Type == CM_RESOURCE_CONNECTION_TYPE_GPIO_IO))
+            {
+                pDevice->ResetGpioId.LowPart =
+                    pDescriptor->u.Connection.IdLowPart;
+                pDevice->ResetGpioId.HighPart =
+                    pDescriptor->u.Connection.IdHighPart;
+                pDevice->HasResetGpio = TRUE;
             }
             break;
         case CmResourceTypeInterrupt:
@@ -671,15 +605,16 @@ OnPrepareHardware(
                 WDF_NO_OBJECT_ATTRIBUTES,
                 &pDevice->Interrupt);
 
-            if (!NT_SUCCESS(status))
-            {
-            }
-
             if (NT_SUCCESS(status))
             {
                 WdfInterruptDisable(pDevice->Interrupt);
             }
         }
+    }
+
+    if (NT_SUCCESS(status) && pDevice->HasResetGpio)
+    {
+        status = OpenResetGpio(pDevice);
     }
 
     return status;
@@ -714,6 +649,12 @@ NTSTATUS
     if (pDevice->Interrupt != NULL)
     {
         WdfObjectDelete(pDevice->Interrupt);
+    }
+
+    if (pDevice->ResetGpio != NULL)
+    {
+        WdfObjectDelete(pDevice->ResetGpio);
+        pDevice->ResetGpio = NULL;
     }
 
     return status;
@@ -760,6 +701,7 @@ OnD0Entry(
 
     if (!NT_SUCCESS(status))
     {
+        return status;
     }
 
     status = SpbDeviceOpen(pDevice);
@@ -805,11 +747,7 @@ OnD0Exit(
 }
 
 
-#ifdef _KERNEL_MODE
 EVT_WDF_IO_QUEUE_IO_INTERNAL_DEVICE_CONTROL EvtIoDeviceControl;
-#else
-EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL          EvtIoDeviceControl;
-#endif
 
 NTSTATUS
 QueueCreate(
@@ -844,16 +782,7 @@ Return Value:
                             &queueConfig,
                             WdfIoQueueDispatchParallel);
 
-#ifdef _KERNEL_MODE
     queueConfig.EvtIoInternalDeviceControl  = EvtIoDeviceControl;
-#else
-    //
-    // HIDclass uses INTERNAL_IOCTL which is not supported by UMDF. Therefore
-    // the hidumdf.sys changes the IOCTL type to DEVICE_CONTROL for next stack
-    // and sends it down
-    //
-    queueConfig.EvtIoDeviceControl          = EvtIoDeviceControl;
-#endif
 
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(
                             &queueAttributes,
@@ -872,7 +801,6 @@ Return Value:
     queueContext = GetQueueContext(queue);
     queueContext->Queue         = queue;
     queueContext->DeviceContext = GetDeviceContext(Device);
-    queueContext->OutputReport  = 0;
 
     *Queue = queue;
     
@@ -892,8 +820,7 @@ Routine Description:
 
     This event callback function is called when the driver receives an
 
-    (KMDF) IOCTL_HID_Xxx code when handlng IRP_MJ_INTERNAL_DEVICE_CONTROL
-    (UMDF) IOCTL_HID_Xxx, IOCTL_UMDF_HID_Xxx when handling IRP_MJ_DEVICE_CONTROL
+    KMDF IOCTL_HID_Xxx code while handling IRP_MJ_INTERNAL_DEVICE_CONTROL
 
 Arguments:
 
@@ -963,15 +890,6 @@ Return Value:
         status = ReadReport(queueContext, Request, &completeRequest);
         break;
 
-    case IOCTL_HID_WRITE_REPORT:            // METHOD_NEITHER
-        //
-        // Transmits a class driver-supplied report to the device.
-        //
-        status = WriteReport(queueContext, Request);
-        break;
-
-#ifdef _KERNEL_MODE
-
     case IOCTL_HID_GET_FEATURE:             // METHOD_OUT_DIRECT
 
         status = GetFeature(queueContext, Request);
@@ -986,54 +904,6 @@ Return Value:
 
         status = GetInputReport(queueContext, Request);
         break;
-
-    case IOCTL_HID_SET_OUTPUT_REPORT:       // METHOD_IN_DIRECT
-
-        status = SetOutputReport(queueContext, Request);
-        break;
-
-#else // UMDF specific
-
-    //
-    // HID minidriver IOCTL uses HID_XFER_PACKET which contains an embedded pointer.
-    //
-    //   typedef struct _HID_XFER_PACKET {
-    //     PUCHAR reportBuffer;
-    //     ULONG  reportBufferLen;
-    //     UCHAR  reportId;
-    //   } HID_XFER_PACKET, *PHID_XFER_PACKET;
-    //
-    // UMDF cannot handle embedded pointers when marshalling buffers between processes.
-    // Therefore a special driver mshidumdf.sys is introduced to convert such IRPs to
-    // new IRPs (with new IOCTL name like IOCTL_UMDF_HID_Xxxx) where:
-    //
-    //   reportBuffer - passed as one buffer inside the IRP
-    //   reportId     - passed as a second buffer inside the IRP
-    //
-    // The new IRP is then passed to UMDF host and driver for further processing.
-    //
-
-    case IOCTL_UMDF_HID_GET_FEATURE:        // METHOD_NEITHER
-
-        status = GetFeature(queueContext, Request);
-        break;
-
-    case IOCTL_UMDF_HID_SET_FEATURE:        // METHOD_NEITHER
-
-        status = SetFeature(queueContext, Request);
-        break;
-
-    case IOCTL_UMDF_HID_GET_INPUT_REPORT:  // METHOD_NEITHER
-
-        status = GetInputReport(queueContext, Request);
-        break;
-
-    case IOCTL_UMDF_HID_SET_OUTPUT_REPORT: // METHOD_NEITHER
-
-        status = SetOutputReport(queueContext, Request);
-        break;
-
-#endif // _KERNEL_MODE
 
     case IOCTL_HID_GET_STRING:                      // METHOD_NEITHER
 
@@ -1182,157 +1052,32 @@ Return Value:
 }
 
 NTSTATUS
-WriteReport(
-    _In_  PQUEUE_CONTEXT    QueueContext,
-    _In_  WDFREQUEST        Request
-    )
-/*++
-
-Routine Description:
-
-    Handles IOCTL_HID_WRITE_REPORT all the collection.
-
-Arguments:
-
-    QueueContext - The object context associated with the queue
-
-    Request - Pointer to  Request Packet.
-
-Return Value:
-
-    NT status code.
-
---*/
-
-{
-    NTSTATUS                status;
-    HID_XFER_PACKET         packet;
-    ULONG                   reportSize;
-    PHIDMINI_OUTPUT_REPORT  outputReport;
-
-    status = RequestGetHidXferPacket_ToWriteToDevice(
-                            Request,
-                            &packet);
-    if( !NT_SUCCESS(status) ) {
-        return status;
-    }
-
-    if (packet.reportId != CONTROL_COLLECTION_REPORT_ID) {
-        //
-        // Return error for unknown collection
-        //
-        status = STATUS_INVALID_PARAMETER;
-        return status;
-    }
-
-    //
-    // before touching buffer make sure buffer is big enough.
-    //
-    reportSize = sizeof(HIDMINI_OUTPUT_REPORT);
-
-    if (packet.reportBufferLen < reportSize) {
-        status = STATUS_INVALID_BUFFER_SIZE;
-        
-        return status;
-    }
-
-    outputReport = (PHIDMINI_OUTPUT_REPORT)packet.reportBuffer;
-
-    //
-    // Store the device data in device extension.
-    //
-    QueueContext->DeviceContext->DeviceData = outputReport->Data;
-
-    //
-    // set status and information
-    //
-    WdfRequestSetInformation(Request, reportSize);
-    return status;
-}
-
-
-HRESULT
 GetFeature(
     _In_  PQUEUE_CONTEXT    QueueContext,
     _In_  WDFREQUEST        Request
     )
-/*++
-
-Routine Description:
-
-    Handles IOCTL_HID_GET_FEATURE for all the collection.
-
-Arguments:
-
-    QueueContext - The object context associated with the queue
-
-    Request - Pointer to  Request Packet.
-
-Return Value:
-
-    NT status code.
-
---*/
 {
-    NTSTATUS                status;
-    HID_XFER_PACKET         packet;
-    ULONG                   reportSize;
-    
+    NTSTATUS status;
+    HID_XFER_PACKET packet;
+
     UNREFERENCED_PARAMETER(QueueContext);
-    status = RequestGetHidXferPacket_ToReadFromDevice(
-                            Request,
-                            &packet);
-    if( !NT_SUCCESS(status) ) {
+
+    status = RequestGetHidXferPacket_ToReadFromDevice(Request, &packet);
+    if (!NT_SUCCESS(status)) {
         return status;
     }
 
-    if (packet.reportId != CONTROL_COLLECTION_REPORT_ID) {
-        //
-        // If collection ID is not for control collection then handle
-        // this request just as you would for a regular collection.
-        //
-        status = STATUS_INVALID_PARAMETER;
-        
-        
-        return status;
+    if (packet.reportId != TOUCH_REPORT_ID) {
+        return STATUS_INVALID_PARAMETER;
     }
 
-    //
-    // Since output buffer is for write only (no read allowed by UMDF in output
-    // buffer), any read from output buffer would be reading garbage), so don't
-    // let app embed custom control code in output buffer. The minidriver can
-    // support multiple features using separate report ID instead of using
-    // custom control code. Since this is targeted at report ID 1, we know it
-    // is a request for getting attributes.
-    //
-    // While KMDF does not enforce the rule (disallow read from output buffer),
-    // it is good practice to not do so.
-    //
-
-    reportSize = sizeof(features);
-    if (packet.reportBufferLen < reportSize) {
-        status = STATUS_INVALID_BUFFER_SIZE;
-        
-        
-        return status;
+    if (packet.reportBufferLen < sizeof(features)) {
+        return STATUS_INVALID_BUFFER_SIZE;
     }
 
-    //
-    // Since this device has one report ID, hidclass would pass on the report
-    // ID in the buffer (it wouldn't if report descriptor did not have any report
-    // ID). However, since UMDF allows only writes to an output buffer, we can't
-    // "read" the report ID from "output" buffer. There is no need to read the
-    // report ID since we get it other way as shown above, however this is
-    // something to keep in mind.
-    //
-    packet.reportBuffer[0] = features.reportId;
-    packet.reportBuffer[1] = features.DIG_TouchScreenContactCountMaximum;
-    
-    //
-    // Report how many bytes were copied
-    //
-    WdfRequestSetInformation(Request, reportSize);
-    return status;
+    RtlCopyMemory(packet.reportBuffer, &features, sizeof(features));
+    WdfRequestSetInformation(Request, sizeof(features));
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS
@@ -1340,95 +1085,24 @@ SetFeature(
     _In_  PQUEUE_CONTEXT    QueueContext,
     _In_  WDFREQUEST        Request
     )
-/*++
-
-Routine Description:
-
-    Handles IOCTL_HID_SET_FEATURE for all the collection.
-    For control collection (custom defined collection) it handles
-    the user-defined control codes for sideband communication
-
-Arguments:
-
-    QueueContext - The object context associated with the queue
-
-    Request - Pointer to Request Packet.
-
-Return Value:
-
-    NT status code.
-
---*/
 {
-    NTSTATUS                status;
-    HID_XFER_PACKET         packet;
-    ULONG                   reportSize;
-    PHIDMINI_CONTROL_INFO   controlInfo;
-    PHID_DEVICE_ATTRIBUTES  hidAttributes = &QueueContext->DeviceContext->HidDeviceAttributes;
+    NTSTATUS status;
+    HID_XFER_PACKET packet;
 
-    status = RequestGetHidXferPacket_ToWriteToDevice(
-                            Request,
-                            &packet);
-    if( !NT_SUCCESS(status) ) {
+    UNREFERENCED_PARAMETER(QueueContext);
+
+    status = RequestGetHidXferPacket_ToWriteToDevice(Request, &packet);
+    if (!NT_SUCCESS(status)) {
         return status;
     }
 
-    if (packet.reportId != CONTROL_COLLECTION_REPORT_ID) {
-        //
-        // If collection ID is not for control collection then handle
-        // this request just as you would for a regular collection.
-        //
-        status = STATUS_INVALID_PARAMETER;
-        
-        
-        return status;
+    if (packet.reportId != TOUCH_REPORT_ID) {
+        return STATUS_INVALID_PARAMETER;
     }
 
-    //
-    // before touching control code make sure buffer is big enough.
-    //
-    reportSize = sizeof(HIDMINI_CONTROL_INFO);
-
-    if (packet.reportBufferLen < reportSize) {
-        status = STATUS_INVALID_BUFFER_SIZE;
-        
-        
-        return status;
-    }
-
-    controlInfo = (PHIDMINI_CONTROL_INFO)packet.reportBuffer;
-
-    switch(controlInfo->ControlCode)
-    {
-    case HIDMINI_CONTROL_CODE_SET_ATTRIBUTES:
-        //
-        // Store the device attributes in device extension
-        //
-        hidAttributes->ProductID     = controlInfo->u.Attributes.ProductID;
-        hidAttributes->VendorID      = controlInfo->u.Attributes.VendorID;
-        hidAttributes->VersionNumber = controlInfo->u.Attributes.VersionNumber;
-
-        //
-        // set status and information
-        //
-        WdfRequestSetInformation(Request, reportSize);
-        break;
-
-    case HIDMINI_CONTROL_CODE_DUMMY1:
-        status = STATUS_NOT_IMPLEMENTED;
-        
-        break;
-
-    case HIDMINI_CONTROL_CODE_DUMMY2:
-        status = STATUS_NOT_IMPLEMENTED;
-        
-        break;
-
-    default:
-        status = STATUS_NOT_IMPLEMENTED;
-        break;
-    }
-    return status;
+    // Contact Count Maximum is static; nothing to program.
+    WdfRequestSetInformation(Request, packet.reportBufferLen);
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS
@@ -1436,132 +1110,28 @@ GetInputReport(
     _In_  PQUEUE_CONTEXT    QueueContext,
     _In_  WDFREQUEST        Request
     )
-/*++
-
-Routine Description:
-
-    Handles IOCTL_HID_GET_INPUT_REPORT for all the collection.
-
-Arguments:
-
-    QueueContext - The object context associated with the queue
-
-    Request - Pointer to Request Packet.
-
-Return Value:
-
-    NT status code.
-
---*/
 {
-    NTSTATUS                status;
-    HID_XFER_PACKET         packet;
-    ULONG                   reportSize;
-    PHIDMINI_INPUT_REPORT   reportBuffer;
+    NTSTATUS status;
+    HID_XFER_PACKET packet;
 
-    status = RequestGetHidXferPacket_ToReadFromDevice(
-                            Request,
-                            &packet);
-    if( !NT_SUCCESS(status) ) {
+    status = RequestGetHidXferPacket_ToReadFromDevice(Request, &packet);
+    if (!NT_SUCCESS(status)) {
         return status;
     }
 
-    if (packet.reportId != CONTROL_COLLECTION_REPORT_ID) {
-        //
-        // If collection ID is not for control collection then handle
-        // this request just as you would for a regular collection.
-        //
-        status = STATUS_INVALID_PARAMETER;
-        
-        return status;
+    if (packet.reportId != TOUCH_REPORT_ID) {
+        return STATUS_INVALID_PARAMETER;
     }
 
-    reportSize = sizeof(HIDMINI_INPUT_REPORT);
-    if (packet.reportBufferLen < reportSize) {
-        status = STATUS_INVALID_BUFFER_SIZE;
-        
-        return status;
+    if (packet.reportBufferLen < sizeof(inputReport54_t)) {
+        return STATUS_INVALID_BUFFER_SIZE;
     }
 
-    reportBuffer = (PHIDMINI_INPUT_REPORT)(packet.reportBuffer);
-
-    reportBuffer->ReportId = CONTROL_COLLECTION_REPORT_ID;
-    reportBuffer->Data     = QueueContext->OutputReport;
-
-    //
-    // Report how many bytes were copied
-    //
-    WdfRequestSetInformation(Request, reportSize);
-    return status;
+    RtlCopyMemory(packet.reportBuffer, &QueueContext->DeviceContext->InputReport,
+                  sizeof(inputReport54_t));
+    WdfRequestSetInformation(Request, sizeof(inputReport54_t));
+    return STATUS_SUCCESS;
 }
-
-
-NTSTATUS
-SetOutputReport(
-    _In_  PQUEUE_CONTEXT    QueueContext,
-    _In_  WDFREQUEST        Request
-    )
-/*++
-
-Routine Description:
-
-    Handles IOCTL_HID_SET_OUTPUT_REPORT for all the collection.
-
-Arguments:
-
-    QueueContext - The object context associated with the queue
-
-    Request - Pointer to Request Packet.
-
-Return Value:
-
-    NT status code.
-
---*/
-{
-    NTSTATUS                status;
-    HID_XFER_PACKET         packet;
-    ULONG                   reportSize;
-    PHIDMINI_OUTPUT_REPORT  reportBuffer;
-
-    status = RequestGetHidXferPacket_ToWriteToDevice(
-                            Request,
-                            &packet);
-    if( !NT_SUCCESS(status) ) {
-        return status;
-    }
-
-    if (packet.reportId != CONTROL_COLLECTION_REPORT_ID) {
-        //
-        // If collection ID is not for control collection then handle
-        // this request just as you would for a regular collection.
-        //
-        status = STATUS_INVALID_PARAMETER;
-        
-        return status;
-    }
-
-    //
-    // before touching buffer make sure buffer is big enough.
-    //
-    reportSize = sizeof(HIDMINI_OUTPUT_REPORT);
-
-    if (packet.reportBufferLen < reportSize) {
-        status = STATUS_INVALID_BUFFER_SIZE;
-        return status;
-    }
-
-    reportBuffer = (PHIDMINI_OUTPUT_REPORT)packet.reportBuffer;
-
-    QueueContext->OutputReport = reportBuffer->Data;
-
-    //
-    // Report how many bytes were copied
-    //
-    WdfRequestSetInformation(Request, reportSize);
-    return status;
-}
-
 
 NTSTATUS
 GetStringId(
@@ -1588,7 +1158,6 @@ Return Value:
     NTSTATUS                status;
     ULONG                   inputValue;
 
-#ifdef _KERNEL_MODE
 
     WDF_REQUEST_PARAMETERS  requestParameters;
 
@@ -1619,38 +1188,6 @@ Return Value:
 
     status = STATUS_SUCCESS;
 
-#else
-
-    WDFMEMORY               inputMemory;
-    size_t                  inputBufferLength;
-    PVOID                   inputBuffer;
-
-    //
-    // mshidumdf.sys updates the IRP and passes the string id (or index) through
-    // the input buffer correctly based on the IOCTL buffer type
-    //
-
-    status = WdfRequestRetrieveInputMemory(Request, &inputMemory);
-    if( !NT_SUCCESS(status) ) {
-        KdPrint(("WdfRequestRetrieveInputMemory failed 0x%x\n",status));
-        return status;
-    }
-    inputBuffer = WdfMemoryGetBuffer(inputMemory, &inputBufferLength);
-
-    //
-    // make sure buffer is big enough.
-    //
-    if (inputBufferLength < sizeof(ULONG))
-    {
-        status = STATUS_INVALID_BUFFER_SIZE;
-        KdPrint(("GetStringId: invalid input buffer. size %d, expect %d\n",
-                            (int)inputBufferLength, (int)sizeof(ULONG)));
-        return status;
-    }
-
-    inputValue = (*(PULONG)inputBuffer);
-
-#endif
 
     //
     // The least significant two bytes of the INT value contain the string id.
@@ -1697,14 +1234,14 @@ Return Value:
 
     if (NT_SUCCESS(status)) {
 
-        if (stringIndex != VHIDMINI_DEVICE_STRING_INDEX)
+        if (stringIndex != SYNA3706_DEVICE_STRING_INDEX)
         {
             status = STATUS_INVALID_PARAMETER;
             
             return status;
         }
 
-        status = RequestCopyFromBuffer(Request, VHIDMINI_DEVICE_STRING, sizeof(VHIDMINI_DEVICE_STRING));
+        status = RequestCopyFromBuffer(Request, SYNA3706_DEVICE_STRING, sizeof(SYNA3706_DEVICE_STRING));
     }
     return status;
 }
@@ -1747,16 +1284,16 @@ Return Value:
 
     switch (stringId){
     case HID_STRING_ID_IMANUFACTURER:
-        stringSizeCb = sizeof(VHIDMINI_MANUFACTURER_STRING);
-        string = VHIDMINI_MANUFACTURER_STRING;
+        stringSizeCb = sizeof(SYNA3706_MANUFACTURER_STRING);
+        string = SYNA3706_MANUFACTURER_STRING;
         break;
     case HID_STRING_ID_IPRODUCT:
-        stringSizeCb = sizeof(VHIDMINI_PRODUCT_STRING);
-        string = VHIDMINI_PRODUCT_STRING;
+        stringSizeCb = sizeof(SYNA3706_PRODUCT_STRING);
+        string = SYNA3706_PRODUCT_STRING;
         break;
     case HID_STRING_ID_ISERIALNUMBER:
-        stringSizeCb = sizeof(VHIDMINI_SERIAL_NUMBER_STRING);
-        string = VHIDMINI_SERIAL_NUMBER_STRING;
+        stringSizeCb = sizeof(SYNA3706_SERIAL_NUMBER_STRING);
+        string = SYNA3706_SERIAL_NUMBER_STRING;
         break;
     default:
         status = STATUS_INVALID_PARAMETER;
@@ -1780,10 +1317,6 @@ Routine Description:
     This function creates a manual I/O queue to receive IOCTL_HID_READ_REPORT
     forwarded from the device's default queue handler.
 
-    It also creates a periodic timer to check the queue and complete any pending
-    request with data from the device. Here timer expiring is used to simulate
-    a hardware event that new data is ready.
-
     The workflow is like this:
 
     - Hidclass.sys sends an ioctl to the miniport to read input report.
@@ -1791,16 +1324,12 @@ Routine Description:
     - The request reaches the driver's default queue. As data may not be avaiable
       yet, the request is forwarded to a second manual queue temporarily.
 
-    - Later when data is ready (as simulated by timer expiring), the driver
-      checks for any pending request in the manual queue, and then completes it.
+    - Later, when the touch controller raises an interrupt, the ISR retrieves
+      the pending request from the manual queue and completes it with the
+      touch report.
 
     - Hidclass gets notified for the read request completion and return data to
       the caller.
-
-    On the other hand, for IOCTL_HID_WRITE_REPORT request, the driver simply
-    sends the request to the hardware (as simulated by storing the data at
-    DeviceContext->DeviceData) and completes the request immediately. There is
-    no need to use another queue for write operation.
 
 Arguments:
 
@@ -1848,55 +1377,6 @@ Return Value:
     return status;
 }
 
-void
-EvtTimerFunc(
-    _In_  WDFTIMER          Timer
-    )
-/*++
-Routine Description:
-
-    This periodic timer callback routine checks the device's manual queue and
-    completes any pending request with data from the device.
-
-Arguments:
-
-    Timer - Handle to a timer object that was obtained from WdfTimerCreate.
-
-Return Value:
-
-    VOID
-
---*/
-{
-    NTSTATUS                status;
-    WDFQUEUE                queue;
-    PMANUAL_QUEUE_CONTEXT   queueContext;
-    WDFREQUEST              request;
-    HIDMINI_INPUT_REPORT    readReport;
-
-    queue = (WDFQUEUE)WdfTimerGetParentObject(Timer);
-    queueContext = GetManualQueueContext(queue);
-
-    //
-    // see if we have a request in manual queue
-    //
-    status = WdfIoQueueRetrieveNextRequest(
-                            queueContext->Queue,
-                            &request);
-
-    if (NT_SUCCESS(status)) {
-
-        readReport.ReportId = CONTROL_FEATURE_REPORT_ID;
-        readReport.Data     = queueContext->DeviceContext->DeviceData;
-
-        status = RequestCopyFromBuffer(request,
-                            &readReport,
-                            sizeof(readReport));
-
-        WdfRequestComplete(request, status);
-    }
-}
-
 void udelay(ULONG usec) {
     LARGE_INTEGER Interval;
     Interval.QuadPart = -10 * (LONGLONG)usec;
@@ -1905,6 +1385,98 @@ void udelay(ULONG usec) {
 
 void msleep(ULONG msec) {
     udelay(msec * 1000);
+}
+
+NTSTATUS
+OpenResetGpio(
+    _In_ PDEVICE_CONTEXT pDevice
+    )
+{
+    WDF_OBJECT_ATTRIBUTES targetAttributes;
+    WDF_IO_TARGET_OPEN_PARAMS openParams;
+    NTSTATUS status;
+    DECLARE_UNICODE_STRING_SIZE(DevicePath, RESOURCE_HUB_PATH_SIZE);
+
+    RESOURCE_HUB_CREATE_PATH_FROM_ID(
+        &DevicePath,
+        pDevice->ResetGpioId.LowPart,
+        pDevice->ResetGpioId.HighPart);
+
+    WDF_OBJECT_ATTRIBUTES_INIT(&targetAttributes);
+    targetAttributes.ParentObject = pDevice->Device;
+
+    status = WdfIoTargetCreate(
+        pDevice->Device,
+        &targetAttributes,
+        &pDevice->ResetGpio);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    WDF_IO_TARGET_OPEN_PARAMS_INIT_OPEN_BY_NAME(
+        &openParams,
+        &DevicePath,
+        (GENERIC_READ | GENERIC_WRITE));
+
+    openParams.ShareAccess = 0;
+    openParams.CreateDisposition = FILE_OPEN;
+    openParams.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+
+    status = WdfIoTargetOpen(pDevice->ResetGpio, &openParams);
+    if (!NT_SUCCESS(status)) {
+        WdfObjectDelete(pDevice->ResetGpio);
+        pDevice->ResetGpio = NULL;
+    }
+    return status;
+}
+
+NTSTATUS
+SetResetGpio(
+    _In_ PDEVICE_CONTEXT pDevice
+    )
+{
+    NTSTATUS status;
+    UCHAR value;
+    WDF_MEMORY_DESCRIPTOR inputDescriptor;
+    WDF_MEMORY_DESCRIPTOR outputDescriptor;
+
+    if (!pDevice->HasResetGpio || pDevice->ResetGpio == NULL) {
+        return STATUS_SUCCESS;
+    }
+
+    value = 0;
+    WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&inputDescriptor, &value, 1);
+    WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&outputDescriptor, &value, 1);
+
+    status = WdfIoTargetSendIoctlSynchronously(
+        pDevice->ResetGpio,
+        NULL,
+        IOCTL_GPIO_WRITE_PINS,
+        &inputDescriptor,
+        &outputDescriptor,
+        NULL,
+        NULL);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    msleep(1);
+
+    value = 1;
+    status = WdfIoTargetSendIoctlSynchronously(
+        pDevice->ResetGpio,
+        NULL,
+        IOCTL_GPIO_WRITE_PINS,
+        &inputDescriptor,
+        &outputDescriptor,
+        NULL,
+        NULL);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    msleep(200);
+    return STATUS_SUCCESS;
 }
 
 BOOLEAN
@@ -1982,12 +1554,7 @@ OnInterruptIsr(
             if (attention & (1 << i)) { n = i + 1; break; }
         }
 
-        if (n == 0) {
-            readReport.points[0] = 0x06;
-            readReport.points[1] = 0x0;
-            readReport.DIG_TouchScreenContactCount = 1;
-        }
-        else {
+        if (n != 0) {
             addr = g_F12_DataBase;
             st = SpbWriteRead(pDevice, &addr, 1, buf, (USHORT)(8 * n), 0);
             if (NT_SUCCESS(st)) {
@@ -2016,12 +1583,14 @@ OnInterruptIsr(
             }
         }
 
+        readReport.reportId = TOUCH_REPORT_ID;
+        pDevice->InputReport = readReport;
+
         status = WdfIoQueueRetrieveNextRequest(
             pDevice->ManualQueue,
             &request);
 
         if (NT_SUCCESS(status)) {
-            readReport.reportId = CONTROL_FEATURE_REPORT_ID;
             status = RequestCopyFromBuffer(request,
                 &readReport,
                 sizeof(readReport));
@@ -2067,6 +1636,12 @@ SpbDeviceOpen(
         goto exit;
     }
 
+    status = SetResetGpio(pDevice);
+    if (!NT_SUCCESS(status))
+    {
+        goto exit;
+    }
+
     //
     // RMI4 (Synaptics S3706) initialization
     //
@@ -2076,8 +1651,6 @@ SpbDeviceOpen(
         BYTE     addr;
         BYTE     tmp;
         NTSTATUS st;
-        ULONG    XMax = SYNA3706_MAX_X;
-        ULONG    YMax = SYNA3706_MAX_Y;
 
         // Reset cached PDT bases. A failed re-start must not keep an old
         // interrupt configuration.
@@ -2113,13 +1686,6 @@ SpbDeviceOpen(
             g_F01_Ctrl01   = buf[2] + 1;
         }
 
-        // coordinate range in HID report descriptor
-        for (int i = 0; i < 10; i++) {
-            G_DefaultReportDescriptor[46 + 53 * i] = XMax & 0xFF;
-            G_DefaultReportDescriptor[47 + 53 * i] = (XMax >> 8) & 0xFF;
-            G_DefaultReportDescriptor[55 + 53 * i] = YMax & 0xFF;
-            G_DefaultReportDescriptor[56 + 53 * i] = (YMax >> 8) & 0xFF;
-        }
         pDevice->ReportDescriptor = G_DefaultReportDescriptor;
 
         // clear pending interrupt bits
@@ -2197,38 +1763,6 @@ SpbDeviceWrite(
         NULL,
         &sendOptions,
         &bytesWritten
-    );
-
-    return status;
-}
-
-NTSTATUS
-SpbDeviceRead(
-    _In_ PDEVICE_CONTEXT pDevice,
-    _In_ PVOID pOutputBuffer,
-    _In_ size_t outputBufferLength
-)
-{
-    WDF_MEMORY_DESCRIPTOR  outMemoryDescriptor;
-    ULONG_PTR  bytesRead = (ULONG_PTR)NULL;
-    NTSTATUS status;
-    WDF_REQUEST_SEND_OPTIONS sendOptions;
-
-
-    WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&outMemoryDescriptor,
-        pOutputBuffer,
-        (ULONG)outputBufferLength);
-
-    WDF_REQUEST_SEND_OPTIONS_INIT(&sendOptions, WDF_REQUEST_SEND_OPTION_TIMEOUT);
-    sendOptions.Timeout = WDF_REL_TIMEOUT_IN_MS(1000);
-
-    status = WdfIoTargetSendReadSynchronously(
-        pDevice->SpbController,
-        NULL,
-        &outMemoryDescriptor,
-        NULL,
-        &sendOptions,
-        &bytesRead
     );
 
     return status;
