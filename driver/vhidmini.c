@@ -602,8 +602,13 @@ OnPrepareHardware(
             Class = pDescriptor->u.Connection.Class;
             Type = pDescriptor->u.Connection.Type;
 
+            //
+            // The S3706 touch controller is wired to I2C (I2C8 @ 0x20).
+            // Keep SPI accepted so the original vhidmini2 sample still works.
+            //
             if ((Class == CM_RESOURCE_CONNECTION_CLASS_SERIAL) &&
-                ((Type == CM_RESOURCE_CONNECTION_TYPE_SERIAL_SPI)))
+                ((Type == CM_RESOURCE_CONNECTION_TYPE_SERIAL_I2C) ||
+                 (Type == CM_RESOURCE_CONNECTION_TYPE_SERIAL_SPI)))
             {
                 if (fSpbResourceFound == FALSE)
                 {
@@ -2124,8 +2129,10 @@ SpbDeviceOpen(
         }
     }
 
-    //enable interrupt
-    WdfInterruptEnable(pDevice->Interrupt);
+    // Enable the interrupt only when the ACPI GpioInt was translated.
+    if (pDevice->Interrupt != NULL) {
+        WdfInterruptEnable(pDevice->Interrupt);
+    }
 
 exit:
     return status;
@@ -2135,7 +2142,9 @@ SpbDeviceClose(
     _In_  PDEVICE_CONTEXT  pDevice
 )
 {
-    WdfInterruptDisable(pDevice->Interrupt);
+    if (pDevice->Interrupt != NULL) {
+        WdfInterruptDisable(pDevice->Interrupt);
+    }
 
     WdfIoTargetClose(pDevice->SpbController);
 }
