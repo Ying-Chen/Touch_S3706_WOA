@@ -67,6 +67,69 @@ then picks the newest version that contains both `Include\<ver>\km` and
 `msbuild.exe`, picks the installed SDK version, builds ARM64 Release into
 `out\Release\ARM64`, and generates `syna_s3706.cat` with `Inf2Cat`.
 
+## Signing (GitHub Actions)
+
+The workflow runs `build.ps1 -Sign`:
+
+- creates a `CN=WoaTest` self-signed code-signing certificate if no matching
+  certificate is already imported;
+- signs `syna_s3706.sys` with an embedded signature **before** `Inf2Cat`;
+- generates `syna_s3706.cat` with `Inf2Cat`, then signs the catalog;
+- uploads `syna_s3706.sys`, `syna_s3706.inf`, `syna_s3706.cat`, and the
+  exported public certificate `<CertSubject>.cer`.
+
+The `.sys` must be signed before the catalog is generated, otherwise the
+catalog hashes the unsigned file and the signature does not validate.
+
+### Stable / already-trusted certificate (optional secrets)
+
+By default the runner creates a **new** self-signed certificate on every run
+(new thumbprint), so you must import the new `.cer` on the target. To use the
+same certificate the target already trusts, add these repository secrets:
+
+| Secret | Meaning |
+|---|---|
+| `SIGN_CERT_PFX_BASE64` | Base64 of the PFX file (must include the private key) |
+| `SIGN_CERT_PASSWORD` | PFX password |
+| `SIGN_CERT_SUBJECT` | Optional CN (default `WoaTest`); must match the PFX subject |
+
+The workflow imports the PFX into the runner's machine store; `build.ps1`
+finds it by subject, signs the `.sys` and `.cat` with it, and exports its
+public `.cer`. If the secrets are absent, the self-signed path is used.
+
+Export the certificate your device already trusts (run as Administrator on the
+machine that has the private key; replace the password):
+
+```powershell
+$cert = Get-ChildItem Cert:\LocalMachine\My |
+    Where-Object { $_.Subject -eq 'CN=WoaTest' } | Select-Object -First 1
+$pwd = ConvertTo-SecureString 'pfx-password' -AsPlainText -Force
+Export-PfxCertificate -Cert $cert -FilePath WoaTest.pfx -Password $pwd
+[Convert]::ToBase64String([IO.File]::ReadAllBytes('WoaTest.pfx')) |
+    Set-Content WoaTest.pfx.b64
+```
+
+Put the contents of `WoaTest.pfx.b64` in `SIGN_CERT_PFX_BASE64`, the PFX
+password in `SIGN_CERT_PASSWORD`, and (if its CN is not `WoaTest`) set
+`SIGN_CERT_SUBJECT`. Delete the local `.pfx`/`.b64` files afterwards.
+
+### Trusting the certificate on the target
+
+For an ARM64 kernel driver signed by a self-signed certificate, Windows
+requires the certificate to be trusted **and** test signing enabled (unless
+you use a Microsoft-issued certificate):
+
+```bat
+certutil -addstore Root WoaTest.cer
+certutil -addstore TrustedPublisher WoaTest.cer
+bcdedit /set testsigning on
+```
+
+Secure Boot may also need to be off for test signing. If the device already
+trusts the `WoaTest` certificate (for example from the WinPE driver package's
+`sign.ps1`), use the PFX-secret path above with that same certificate so the
+touch driver is accepted without re-importing a new certificate.
+
 ## INF
 
 - Hardware IDs: `ACPI\SYNA3706` and `ACPI\SYNA3910`

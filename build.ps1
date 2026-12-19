@@ -16,7 +16,8 @@
          msbuild is located with vswhere, the WDK root from the registry.
 
     Output: <repo>\out\<Configuration>\<Platform>\
-        syna_s3706.sys, syna_s3706.inf, syna_s3706.cat (unless -NoCatalog)
+        syna_s3706.sys, syna_s3706.inf, syna_s3706.cat (unless -NoCatalog),
+        plus <CertSubject>.cer when -Sign
 
     The INF targets Windows 10 1903 (18362) and later; KMDF is pinned to 1.15.
 
@@ -37,11 +38,14 @@
     Do not run Inf2Cat.
 
 .PARAMETER Sign
-    Sign the catalog with a self-signed test certificate (requires admin for
-    the first run, and the certificate must be trusted on the target device).
+    Sign the driver (.sys) with an embedded signature and sign the catalog
+    (.cat) with a self-signed test certificate, or an existing certificate
+    with the given subject. The public certificate is exported as
+    <CertSubject>.cer. Requires admin to create the certificate in the
+    machine store; the certificate must be trusted on the target device.
 
 .PARAMETER CertSubject
-    Certificate subject used by -Sign. Default CN=WoaTest.
+    Certificate subject (CN) used by -Sign. Default WoaTest.
 #>
 #Requires -Version 5.1
 [CmdletBinding()]
@@ -281,6 +285,44 @@ Copy-Item -LiteralPath $sys, $inf -Destination $OutputDirectory -Force
 Write-Step "Built: $sys"
 
 # --------------------------------------------------------------------------
+# Optional signing: certificate + embedded .sys signature (before Inf2Cat)
+# --------------------------------------------------------------------------
+$signtool = $null
+$cer = $null
+if ($Sign) {
+    if ($NoCatalog) {
+        throw '-Sign requires a catalog; do not combine it with -NoCatalog.'
+    }
+
+    Write-Step "Signing certificate: CN=$CertSubject"
+    $cert = Get-ChildItem Cert:\LocalMachine\My |
+        Where-Object { $_.Subject -eq "CN=$CertSubject" } | Select-Object -First 1
+    if (-not $cert) {
+        $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=$CertSubject" `
+            -CertStoreLocation Cert:\LocalMachine\My -HashAlgorithm SHA256
+        Write-Host 'Created a new self-signed certificate.' -ForegroundColor Yellow
+    }
+
+    $cer = Join-Path $OutputDirectory "$CertSubject.cer"
+    Export-Certificate -Cert $cert -FilePath $cer -Force | Out-Null
+
+    if ($wdkRoot) {
+        $signtool = Get-ChildItem (Join-Path $wdkRoot 'bin') -Recurse -Filter signtool.exe `
+            -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+        if ($signtool) { $signtool = $signtool.FullName }
+    }
+    if (-not $signtool) { throw 'signtool.exe not found.' }
+
+    $outputSys = Join-Path $OutputDirectory 'syna_s3706.sys'
+    if (-not (Test-Path -LiteralPath $outputSys)) {
+        throw "Built driver not found: $outputSys"
+    }
+    Write-Step "Signing driver: $outputSys"
+    & $signtool sign /fd SHA256 /ph /a /sm /s My /n $CertSubject $outputSys
+    if ($LASTEXITCODE -ne 0) { throw 'signtool failed on syna_s3706.sys.' }
+}
+
+# --------------------------------------------------------------------------
 # Catalog
 # --------------------------------------------------------------------------
 if (-not $NoCatalog) {
@@ -310,36 +352,17 @@ if (-not $NoCatalog) {
 }
 
 # --------------------------------------------------------------------------
-# Optional test signing
+# Optional: sign the catalog (after Inf2Cat, so it hashes the signed .sys)
 # --------------------------------------------------------------------------
 if ($Sign) {
     $cat = Join-Path $OutputDirectory 'syna_s3706.cat'
     if (-not (Test-Path -LiteralPath $cat)) {
-        throw '-Sign requires a catalog; do not combine it with -NoCatalog.'
+        throw 'syna_s3706.cat was not generated; cannot sign it.'
     }
 
-    Write-Step "Signing with CN=$CertSubject"
-    $cert = Get-ChildItem Cert:\LocalMachine\My |
-        Where-Object { $_.Subject -eq "CN=$CertSubject" } | Select-Object -First 1
-    if (-not $cert) {
-        $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=$CertSubject" `
-            -CertStoreLocation Cert:\LocalMachine\My -HashAlgorithm SHA256
-        Write-Host 'Created a new self-signed certificate.' -ForegroundColor Yellow
-    }
-
-    $cer = Join-Path $OutputDirectory 'WoaTest.cer'
-    Export-Certificate -Cert $cert -FilePath $cer | Out-Null
-
-    $signtool = $null
-    if ($wdkRoot) {
-        $signtool = Get-ChildItem (Join-Path $wdkRoot 'bin') -Recurse -Filter signtool.exe `
-            -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
-        if ($signtool) { $signtool = $signtool.FullName }
-    }
-    if (-not $signtool) { throw 'signtool.exe not found.' }
-
-    & $signtool sign /fd SHA256 /a /s My /n $CertSubject $cat
-    if ($LASTEXITCODE -ne 0) { throw 'signtool failed.' }
+    Write-Step "Signing catalog: $cat"
+    & $signtool sign /fd SHA256 /a /sm /s My /n $CertSubject $cat
+    if ($LASTEXITCODE -ne 0) { throw 'signtool failed on syna_s3706.cat.' }
     Write-Host "Certificate exported to $cer - import it into Trusted Root and Trusted Publishers on the device." -ForegroundColor Yellow
 }
 

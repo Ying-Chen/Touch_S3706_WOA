@@ -25,10 +25,24 @@ jobs:
     # SDK 22621/26100, so no toolchain installation step is needed.
     runs-on: windows-2022
     timeout-minutes: 30
+    env:
+      SIGN_CERT_PFX_BASE64: ${{ secrets.SIGN_CERT_PFX_BASE64 }}
+      SIGN_CERT_PASSWORD: ${{ secrets.SIGN_CERT_PASSWORD }}
+      SIGN_CERT_SUBJECT: ${{ secrets.SIGN_CERT_SUBJECT }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Import signing certificate (optional)
+        if: env.SIGN_CERT_PFX_BASE64 != ''
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'signing.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGN_CERT_PFX_BASE64))
+          $secure = ConvertTo-SecureString $env:SIGN_CERT_PASSWORD -AsPlainText -Force
+          Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\LocalMachine\My -Password $secure | Out-Null
+          Remove-Item -LiteralPath $pfx -Force
 
       - name: Show toolchain
         shell: pwsh
@@ -51,8 +65,10 @@ jobs:
         env:
           CONFIGURATION: ${{ github.event.inputs.configuration || 'Release' }}
         run: |
+          $subject = if ($env:SIGN_CERT_SUBJECT) { $env:SIGN_CERT_SUBJECT } else { 'WoaTest' }
           pwsh -NoProfile -ExecutionPolicy Bypass -File ./build.ps1 `
-            -Platform ARM64 -Configuration $env:CONFIGURATION
+            -Platform ARM64 -Configuration $env:CONFIGURATION `
+            -Sign -CertSubject $subject
 
       - name: Verify Win10 package
         shell: pwsh
@@ -71,6 +87,20 @@ jobs:
           Select-String -LiteralPath $inf.FullName -Pattern 'NTARM64|KmdfLibraryVersion' |
             ForEach-Object { $_.Line.Trim() }
 
+      - name: Verify signature and certificate
+        shell: pwsh
+        run: |
+          $sys = Get-ChildItem ./out -Recurse -Filter syna_s3706.sys | Select-Object -First 1
+          $cat = Get-ChildItem ./out -Recurse -Filter syna_s3706.cat | Select-Object -First 1
+          $cer = Get-ChildItem ./out -Recurse -Filter *.cer | Select-Object -First 1
+          if (-not $sys) { throw 'syna_s3706.sys not found' }
+          if (-not $cat) { throw 'syna_s3706.cat not found' }
+          if (-not $cer) { throw 'signing certificate (.cer) not found' }
+          $sig = Get-AuthenticodeSignature -LiteralPath $sys.FullName
+          if (-not $sig.SignerCertificate) { throw 'syna_s3706.sys has no signer certificate' }
+          Write-Host "sys signer : $($sig.SignerCertificate.Subject)"
+          Write-Host "cert       : $($cer.FullName)"
+
       - name: Upload driver package
         uses: actions/upload-artifact@v4
         with:
@@ -79,5 +109,6 @@ jobs:
             out/**/syna_s3706.sys
             out/**/syna_s3706.inf
             out/**/syna_s3706.cat
+            out/**/*.cer
           if-no-files-found: error
           retention-days: 90
