@@ -2079,22 +2079,36 @@ SpbDeviceOpen(
         ULONG    XMax = SYNA3706_MAX_X;
         ULONG    YMax = SYNA3706_MAX_Y;
 
+        // Reset cached PDT bases. A failed re-start must not keep an old
+        // interrupt configuration.
+        g_F12_DataBase = 0;
+        g_F01_DataBase = 0;
+        g_F01_Ctrl01   = 0;
+
         // select page 0
         w[0] = 0xFF; w[1] = 0x00;
-        SpbDeviceWrite(pDevice, w, 2);
+        st = SpbDeviceWrite(pDevice, w, 2);
+        if (!NT_SUCCESS(st)) {
+            status = st;
+            goto exit;
+        }
         msleep(10);
 
         // F12 (2D touch) PDT @ 0xDD: query/cmd/ctrl/data
         addr = 0xDD;
         st = SpbWriteRead(pDevice, &addr, 1, buf, 4, 0);
-        if (NT_SUCCESS(st)) {
+        if (NT_SUCCESS(st) &&
+            buf[0] != 0xFF && buf[1] != 0xFF &&
+            buf[2] != 0xFF && buf[3] != 0xFF) {
             g_F12_DataBase = buf[3];
         }
 
         // F01 (RMI device control) PDT @ 0xE3: query/cmd/ctrl/data
         addr = 0xE3;
         st = SpbWriteRead(pDevice, &addr, 1, buf, 4, 0);
-        if (NT_SUCCESS(st)) {
+        if (NT_SUCCESS(st) &&
+            buf[0] != 0xFF && buf[1] != 0xFF &&
+            buf[2] != 0xFF && buf[3] != 0xFF) {
             g_F01_DataBase = buf[3];
             g_F01_Ctrl01   = buf[2] + 1;
         }
@@ -2111,13 +2125,21 @@ SpbDeviceOpen(
         // clear pending interrupt bits
         if (g_F01_DataBase) {
             addr = g_F01_DataBase + 1;
-            SpbWriteRead(pDevice, &addr, 1, &tmp, 1, 0);
+            st = SpbWriteRead(pDevice, &addr, 1, &tmp, 1, 0);
+            if (!NT_SUCCESS(st)) {
+                status = st;
+                goto exit;
+            }
         }
 
         // enable interrupts (F01 ctrl+1 = 0x7F)
         if (g_F01_Ctrl01) {
             w[0] = g_F01_Ctrl01; w[1] = 0x7F;
-            SpbDeviceWrite(pDevice, w, 2);
+            st = SpbDeviceWrite(pDevice, w, 2);
+            if (!NT_SUCCESS(st)) {
+                status = st;
+                goto exit;
+            }
         }
 
         // No RMI4 PDT -> either the panel is held in reset or I2C is wrong.
@@ -2148,7 +2170,7 @@ SpbDeviceClose(
 
     WdfIoTargetClose(pDevice->SpbController);
 }
-VOID
+NTSTATUS
 SpbDeviceWrite(
     _In_ PDEVICE_CONTEXT pDevice,
     _In_ PVOID pInputBuffer,
@@ -2158,27 +2180,29 @@ SpbDeviceWrite(
     WDF_MEMORY_DESCRIPTOR  inMemoryDescriptor;
     ULONG_PTR  bytesWritten = (ULONG_PTR)NULL;
     NTSTATUS status;
+    WDF_REQUEST_SEND_OPTIONS sendOptions;
 
 
     WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&inMemoryDescriptor,
         pInputBuffer,
         (ULONG)inputBufferLength);
 
+    WDF_REQUEST_SEND_OPTIONS_INIT(&sendOptions, WDF_REQUEST_SEND_OPTION_TIMEOUT);
+    sendOptions.Timeout = WDF_REL_TIMEOUT_IN_MS(1000);
+
     status = WdfIoTargetSendWriteSynchronously(
         pDevice->SpbController,
         NULL,
         &inMemoryDescriptor,
         NULL,
-        NULL,
+        &sendOptions,
         &bytesWritten
     );
 
-    if (!NT_SUCCESS(status))
-    {
-    }
+    return status;
 }
 
-VOID
+NTSTATUS
 SpbDeviceRead(
     _In_ PDEVICE_CONTEXT pDevice,
     _In_ PVOID pOutputBuffer,
@@ -2188,24 +2212,26 @@ SpbDeviceRead(
     WDF_MEMORY_DESCRIPTOR  outMemoryDescriptor;
     ULONG_PTR  bytesRead = (ULONG_PTR)NULL;
     NTSTATUS status;
+    WDF_REQUEST_SEND_OPTIONS sendOptions;
 
 
     WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&outMemoryDescriptor,
         pOutputBuffer,
         (ULONG)outputBufferLength);
 
+    WDF_REQUEST_SEND_OPTIONS_INIT(&sendOptions, WDF_REQUEST_SEND_OPTION_TIMEOUT);
+    sendOptions.Timeout = WDF_REL_TIMEOUT_IN_MS(1000);
+
     status = WdfIoTargetSendReadSynchronously(
         pDevice->SpbController,
         NULL,
         &outMemoryDescriptor,
         NULL,
-        NULL,
+        &sendOptions,
         &bytesRead
     );
 
-    if (!NT_SUCCESS(status))
-    {
-    }
+    return status;
 }
 
 NTSTATUS
@@ -2392,7 +2418,9 @@ SpbWriteRead(
 	// Send the read as a Sequence request to the SPB target
 	// 
 	ULONG bytesReturned = 0;
-	status = _SpbSequence(pDevice, &sequence, sizeof(sequence), &bytesReturned, 100);
+	// RMI4 transactions are short; 100 seconds let a dead I2C target hang the
+	// device start or ISR for far too long.
+	status = _SpbSequence(pDevice, &sequence, sizeof(sequence), &bytesReturned, 1);
 
 	if (!NT_SUCCESS(status))
 	{

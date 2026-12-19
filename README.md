@@ -161,6 +161,26 @@ for slot in 0..highest_set:
     y = ((data[slot*8+4] & 0x0F) << 8) | data[slot*8+3]
 ```
 
+## Startup timeouts and WinPE
+
+The driver now:
+
+- limits SPB writes (`WdfIoTargetSendWriteSynchronously`), SPB reads, and
+  `SpbWriteRead` sequences to a 1-second timeout;
+- rejects all-0xFF F12/F01 PDT entries (floating bus / panel in reset) and
+  resets the cached PDT bases before every start. A failed RMI4 init returns a
+  start error instead of enabling interrupts;
+- checks the page-select, pending-attention, and enable-interrupt writes.
+
+This matters in WinPE: the touch driver needs the I2C8 controller
+(`qci2c7150`), GIO0 (`qcgpio`), PEP0 (`qcpep7150`), and the SPMI/PMIC/ABD
+drivers loaded and started before touching the S3706. TSC1's `_DEP` only
+orders PnP start for devices that already exist; it does not load missing
+drivers or power the I2C bus. If those are missing, the driver now fails with
+Code 10 instead of hanging. If the panel is still held in reset (GPIO 8 is
+not handled yet), the RMI4 reads may return 0xFF and the driver will fail the
+same way.
+
 ## Differences from the S3910 original
 
 - TCM reset/ack/app-info handshake removed; RMI4 PDT parsing added.
