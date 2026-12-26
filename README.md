@@ -225,8 +225,9 @@ interrupt. This prevents a failed I2C read from turning into a claimed
 interrupt loop. On D0 exit the driver writes 0 to the F01 interrupt control
 register before closing the I2C target.
 
-Note: the no-interrupt diagnostic build below still hangs, so the current
-startup hang is in the reset/I2C/QUP path, not in the ISR path. These ISR
+Note: the start-up hang was fixed in the DSDT/PEP resource tables, not in the
+ISR: the missing I2C8 QUP entry (clocks/NoC/pinmux) and the TSC1 touch LDO votes
+were added to the firmware. The no-interrupt builds are now stable. These ISR
 hardening changes remain in place for the normal build.
 
 ### Diagnostic build (temporary)
@@ -236,17 +237,16 @@ Current switches in `driver/vhidmini.c`:
 - `TOUCH_DIAG_NO_IRQ=1`: disable the controller's F01 interrupt output and
   never call `WdfInterruptEnable`.
 - `TOUCH_DIAG_SKIP_I2C=0`: open the I2C target and run the RMI4 init.
-- `TOUCH_DIAG_I2C_STAGE=1`: stop after the page-select write.
+- `TOUCH_DIAG_I2C_STAGE=3`: full RMI4 init (still no interrupts).
 - `TOUCH_DIAG_SKIP_RESET=0`: toggle the reset GPIO.
 - `TOUCH_DIAG_SKIP_SPB_OPEN=0`: open the I2C target.
 
-The previous `TOUCH_DIAG_SKIP_I2C=1` build (no RMI4 I2C, no IRQ) was stable, so
-the reset GPIO, I2C target open, HID device and driver start are ruled out. The
-current build adds exactly one I2C transaction: the page-select write
-(`0xFF = 0x00`). If it hangs, a single I2C write is enough to trigger the
-qci2c/QUP problem. If it is stable, raise `TOUCH_DIAG_I2C_STAGE` to 2 (adds
-F12/F01 PDT reads) and then 3 (full init). Keep `TOUCH_DIAG_NO_IRQ=1` until the
-I2C path is stable.
+The `TOUCH_DIAG_SKIP_I2C=1` build (no RMI4 I2C, no IRQ) and the stage 1 build
+(page-select write only) are stable with the fixed firmware. The current build
+runs the full RMI4 init (PDT parsing, F01 configured, pending clear, F01
+control write) but still leaves both the controller's INT output and the WDF
+interrupt disabled. If this is stable and shows no yellow mark, set
+`TOUCH_DIAG_NO_IRQ=0` to enable the interrupt and test the actual touch.
 
 `TOUCH_DIAG_SKIP_RESET=1` and `TOUCH_DIAG_SKIP_SPB_OPEN=1` remain available for
 further bisection. For normal operation set `TOUCH_DIAG_NO_IRQ` and all

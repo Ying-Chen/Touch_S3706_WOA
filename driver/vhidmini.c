@@ -51,7 +51,7 @@ Environment:
 //   3 = full init
 //
 #ifndef TOUCH_DIAG_I2C_STAGE
-#define TOUCH_DIAG_I2C_STAGE 1
+#define TOUCH_DIAG_I2C_STAGE 3
 #endif
 
 //
