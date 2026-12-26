@@ -511,7 +511,7 @@ Return Value:
 
     WDF_OBJECT_ATTRIBUTES_INIT(&spinlockAttributes);
     spinlockAttributes.ParentObject = device;
-    status = WdfSpinlockCreate(&spinlockAttributes,
+    status = WdfSpinLockCreate(&spinlockAttributes,
                                &deviceContext->InputReportLock);
     if (!NT_SUCCESS(status)) {
         return status;
@@ -780,11 +780,11 @@ OnD0Entry(
     //
     // Do not hand a pre-suspend report to a new read request after resume.
     //
-    WdfSpinlockAcquire(pDevice->InputReportLock);
+    WdfSpinLockAcquire(pDevice->InputReportLock);
     RtlZeroMemory(&pDevice->InputReport, sizeof(pDevice->InputReport));
     pDevice->InputReport.reportId = TOUCH_REPORT_ID;
     pDevice->InputReportPending = FALSE;
-    WdfSpinlockRelease(pDevice->InputReportLock);
+    WdfSpinLockRelease(pDevice->InputReportLock);
 
     status = SpbDeviceOpen(pDevice);
 
@@ -819,11 +819,11 @@ OnD0Exit(
 
     SpbDeviceClose(pDevice);
 
-    WdfSpinlockAcquire(pDevice->InputReportLock);
+    WdfSpinLockAcquire(pDevice->InputReportLock);
     RtlZeroMemory(&pDevice->InputReport, sizeof(pDevice->InputReport));
     pDevice->InputReport.reportId = TOUCH_REPORT_ID;
     pDevice->InputReportPending = FALSE;
-    WdfSpinlockRelease(pDevice->InputReportLock);
+    WdfSpinLockRelease(pDevice->InputReportLock);
 
     if (pDevice->SpbController != WDF_NO_HANDLE)
     {
@@ -1132,13 +1132,13 @@ Return Value:
     // new request instead of waiting for another touch interrupt, which
     // could be the next finger-down report and would overwrite the release.
     //
-    WdfSpinlockAcquire(QueueContext->DeviceContext->InputReportLock);
+    WdfSpinLockAcquire(QueueContext->DeviceContext->InputReportLock);
     if (QueueContext->DeviceContext->InputReportPending) {
         report = QueueContext->DeviceContext->InputReport;
         QueueContext->DeviceContext->InputReportPending = FALSE;
         haveReport = TRUE;
     }
-    WdfSpinlockRelease(QueueContext->DeviceContext->InputReportLock);
+    WdfSpinLockRelease(QueueContext->DeviceContext->InputReportLock);
 
     if (haveReport) {
         status = RequestCopyFromBuffer(Request, &report, sizeof(report));
@@ -1239,9 +1239,9 @@ GetInputReport(
         return STATUS_INVALID_BUFFER_SIZE;
     }
 
-    WdfSpinlockAcquire(QueueContext->DeviceContext->InputReportLock);
+    WdfSpinLockAcquire(QueueContext->DeviceContext->InputReportLock);
     report = QueueContext->DeviceContext->InputReport;
-    WdfSpinlockRelease(QueueContext->DeviceContext->InputReportLock);
+    WdfSpinLockRelease(QueueContext->DeviceContext->InputReportLock);
     RtlCopyMemory(packet.reportBuffer, &report, sizeof(inputReport54_t));
     WdfRequestSetInformation(Request, sizeof(inputReport54_t));
     return STATUS_SUCCESS;
@@ -1734,10 +1734,10 @@ OnInterruptIsr(
         // read request pending right now, ReadReport will hand this report
         // to the next request instead of losing it to a later touch report.
         //
-        WdfSpinlockAcquire(pDevice->InputReportLock);
+        WdfSpinLockAcquire(pDevice->InputReportLock);
         pDevice->InputReport = readReport;
         pDevice->InputReportPending = TRUE;
-        WdfSpinlockRelease(pDevice->InputReportLock);
+        WdfSpinLockRelease(pDevice->InputReportLock);
 
         status = WdfIoQueueRetrieveNextRequest(
             pDevice->ManualQueue,
@@ -1747,13 +1747,13 @@ OnInterruptIsr(
             inputReport54_t reportToSend;
             BOOLEAN haveReport = FALSE;
 
-            WdfSpinlockAcquire(pDevice->InputReportLock);
+            WdfSpinLockAcquire(pDevice->InputReportLock);
             if (pDevice->InputReportPending) {
                 reportToSend = pDevice->InputReport;
                 pDevice->InputReportPending = FALSE;
                 haveReport = TRUE;
             }
-            WdfSpinlockRelease(pDevice->InputReportLock);
+            WdfSpinLockRelease(pDevice->InputReportLock);
 
             if (!haveReport) {
                 //
