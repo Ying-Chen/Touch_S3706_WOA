@@ -169,8 +169,9 @@ The touch HID path now:
 The TSC1 `_CRS` now exposes the panel reset as a `GpioIo` on GIO0 pin 8, in
 addition to the I2C8 target and the GpioInt on pin 9. The driver parses the
 `GPIO_IO` connection, opens the resource-hub GPIO target, and toggles reset
-low for 1 ms and high for 200 ms before the RMI4 init. This follows the reset
-sequence used by the FT3658/STFingerTipS521 reference drivers.
+low for 10 ms and high for 100 ms before the RMI4 init, matching the Android
+S3706 reset (10 ms low / 80 ms after release) and the FT3658/STFingerTipS521
+reference drivers.
 
 TSC1 `_PS0`/`_PS3`/`PGID`/`DBUF` and the PEP0/ABD power path are still present
 in the DSDT: they are the panel power path, not sample residue. Only the
@@ -184,27 +185,60 @@ Startup:
 write 0xFF = 0x00                 ; page 0
 read  0xDD, 4 bytes  -> F12 query/cmd/ctrl/data
 read  0xE3, 4 bytes  -> F01 query/cmd/ctrl/data
-read  F01_DATA_BASE, 2 bytes     ; clear pending attention
-write F01_CTRL_BASE+1 = 0x7F     ; enable absolute interrupts
+read/write F01_CTRL_BASE         ; clear sleep bits, set configured (0x80)
+read  F01_DATA_BASE+1           ; clear pending attention
+write F01_CTRL_BASE+1 = 0x04     ; enable only the F12 absolute-touch source
 ```
 
 Interrupt:
 
 ```
-read  F01_DATA_BASE, 2 bytes             ; clear
+read  F01_DATA_BASE, 2 bytes             ; clear; check interrupt status bit 2
 read  F12_DATA_BASE+3, 2 bytes           ; attention bitmap (10 slots)
+read  F12_DATA_BASE, 8 * max(1, slots)   ; ALWAYS; also clears the F12 interrupt
 for slot in 0..highest_set:
     if (data[slot*8 + 0] & 0x03) == 0: skip
     x = ((data[slot*8+2] & 0x0F) << 8) | data[slot*8+1]
     y = ((data[slot*8+4] & 0x0F) << 8) | data[slot*8+3]
 ```
 
+### Interrupt-storm fixes (system hang when the touch driver starts)
+
+The TSC1 GpioInt is level-triggered (ActiveLow). A level interrupt must be
+acknowledged in the device on every invocation, otherwise the GPIO line stays
+asserted and the ISR runs back-to-back. Three bugs could keep it asserted:
+
+1. The ISR skipped the F12 data read whenever the attention bitmap was zero
+   (the finger-release case). The Android driver always reads at least one
+   8-byte object; the F12 interrupt is only cleared by that read. The ISR now
+   always performs the read, even when it only needs to report zero contacts.
+2. Startup enabled all RMI interrupt sources (`0x7F`) while the driver only
+   services F12 absolute touch. It now writes only `0x04` (the F12 ABS bit).
+3. The driver never set the F01 "configured" bit after reset. Both the Android
+   driver and Linux `rmi_f01` set bit 7 of F01 control 0 (and clear the sleep
+   bits) before enabling interrupts. Without it the controller can remain
+   "unconfigured" and hold the attention line asserted.
+
+The ISR also now returns `FALSE` when the F01/F12 reads fail or the interrupt
+source is not the enabled touch bit, instead of always claiming the
+interrupt. This prevents a failed I2C read from turning into a claimed
+interrupt loop. On D0 exit the driver writes 0 to the F01 interrupt control
+register before closing the I2C target.
+
+### Diagnostic build (temporary)
+
+`TOUCH_DIAG_I2C_ONLY` is currently `1` in `driver/vhidmini.c`. This build
+performs the reset and the full RMI4 I2C initialization, but writes `0` to the
+F01 interrupt-control register and never calls `WdfInterruptEnable`. Use it to
+distinguish an I2C/QUP hang (the system still hangs) from an interrupt/ISR
+hang (the system stays stable). Set it to `0` for normal operation.
+
 ## Startup timeouts and WinPE
 
 The driver now:
 
-- limits SPB writes (`WdfIoTargetSendWriteSynchronously`), SPB reads, and
-  `SpbWriteRead` sequences to a 1-second timeout;
+- limits SPB writes (`WdfIoTargetSendWriteSynchronously`), SPB reads,
+  `SpbWriteRead` sequences, and reset-GPIO writes to a 1-second timeout;
 - rejects all-0xFF F12/F01 PDT entries (floating bus / panel in reset) and
   resets the cached PDT bases before every start. A failed RMI4 init returns a
   start error instead of enabling interrupts;

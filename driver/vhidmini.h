@@ -72,6 +72,8 @@ typedef struct _DEVICE_CONTEXT
     LARGE_INTEGER           PeripheralId;
     WDFINTERRUPT            Interrupt;
     WDFIOTARGET             SpbController;
+    BOOLEAN                 SpbOpened;
+    BOOLEAN                 TouchIrqEnabled;
     LARGE_INTEGER           ResetGpioId;
     BOOLEAN                 HasResetGpio;
     WDFIOTARGET             ResetGpio;

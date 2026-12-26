@@ -18,10 +18,30 @@ Environment:
 
 #include "vhidmini.h"
 
+//
+// Diagnostic switch: 1 = run the reset and the full RMI4 I2C init, but leave
+// the controller's F01 INT output and the WDF/GPIO interrupt disabled. Use
+// this build to check whether the system hang is caused by the I2C/QUP path
+// or by the interrupt/ISR path. Set to 0 for normal operation, or override
+// with /DTOUCH_DIAG_I2C_ONLY=0.
+//
+#ifndef TOUCH_DIAG_I2C_ONLY
+#define TOUCH_DIAG_I2C_ONLY 1
+#endif
+
 /* RMI4 register bases for Synaptics S3706 (parsed at init) */
 BYTE g_F12_DataBase = 0;
 BYTE g_F01_DataBase = 0;
+BYTE g_F01_Ctrl00   = 0;
 BYTE g_F01_Ctrl01   = 0;
+
+//
+// F01 interrupt enable/status bit for the F12 2D touch (absolute) source.
+// The other bits (relative data, buttons, health) are not handled by this
+// driver and must stay disabled: an enabled-but-unserviced source can hold
+// the level-triggered GpioInt asserted forever.
+//
+#define RMI_F01_IRQ_TOUCH   0x04
 
 //
 // Report descriptor for the Windows touchscreen (10 fingers) plus the
@@ -57,7 +77,7 @@ HID_REPORT_DESCRIPTOR       G_DefaultReportDescriptor[] = {
     0x75, 0x10,     //       (GLOBAL)REPORT_SIZE        0x10 (16) Number of bits per field
     0x09, 0x30,     //       (LOCAL)USAGE              0x00010030 X(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
-    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (2340)    //55 56
+    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0924 (2340)    //55 56
     0x09, 0x31,     //       (LOCAL)USAGE              0x00010031 Y(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0xC0,           // (MAIN)   END_COLLECTION     Logical
@@ -84,7 +104,7 @@ HID_REPORT_DESCRIPTOR       G_DefaultReportDescriptor[] = {
     0x75, 0x10,     //       (GLOBAL)REPORT_SIZE        0x10 (16) Number of bits per field
     0x09, 0x30,     //       (LOCAL)USAGE              0x00010030 X(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
-    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (2340)    //108 109
+    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0924 (2340)    //108 109
     0x09, 0x31,     //       (LOCAL)USAGE              0x00010031 Y(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0xC0,           // (MAIN)   END_COLLECTION     Logical
@@ -111,7 +131,7 @@ HID_REPORT_DESCRIPTOR       G_DefaultReportDescriptor[] = {
     0x75, 0x10,     //       (GLOBAL)REPORT_SIZE        0x10 (16) Number of bits per field
     0x09, 0x30,     //       (LOCAL)USAGE              0x00010030 X(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
-    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (2340)    //108 109
+    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0924 (2340)    //108 109
     0x09, 0x31,     //       (LOCAL)USAGE              0x00010031 Y(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0xC0,           // (MAIN)   END_COLLECTION     Logical
@@ -138,7 +158,7 @@ HID_REPORT_DESCRIPTOR       G_DefaultReportDescriptor[] = {
     0x75, 0x10,     //       (GLOBAL)REPORT_SIZE        0x10 (16) Number of bits per field
     0x09, 0x30,     //       (LOCAL)USAGE              0x00010030 X(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
-    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (2340)    //108 109
+    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0924 (2340)    //108 109
     0x09, 0x31,     //       (LOCAL)USAGE              0x00010031 Y(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0xC0,           // (MAIN)   END_COLLECTION     Logical
@@ -165,7 +185,7 @@ HID_REPORT_DESCRIPTOR       G_DefaultReportDescriptor[] = {
     0x75, 0x10,     //       (GLOBAL)REPORT_SIZE        0x10 (16) Number of bits per field
     0x09, 0x30,     //       (LOCAL)USAGE              0x00010030 X(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
-    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (2340)    //108 109
+    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0924 (2340)    //108 109
     0x09, 0x31,     //       (LOCAL)USAGE              0x00010031 Y(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0xC0,           // (MAIN)   END_COLLECTION     Logical
@@ -192,7 +212,7 @@ HID_REPORT_DESCRIPTOR       G_DefaultReportDescriptor[] = {
     0x75, 0x10,     //       (GLOBAL)REPORT_SIZE        0x10 (16) Number of bits per field
     0x09, 0x30,     //       (LOCAL)USAGE              0x00010030 X(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
-    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (2340)    //108 109
+    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0924 (2340)    //108 109
     0x09, 0x31,     //       (LOCAL)USAGE              0x00010031 Y(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0xC0,           // (MAIN)   END_COLLECTION     Logical
@@ -219,7 +239,7 @@ HID_REPORT_DESCRIPTOR       G_DefaultReportDescriptor[] = {
     0x75, 0x10,     //       (GLOBAL)REPORT_SIZE        0x10 (16) Number of bits per field
     0x09, 0x30,     //       (LOCAL)USAGE              0x00010030 X(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
-    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (2340)    //108 109
+    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0924 (2340)    //108 109
     0x09, 0x31,     //       (LOCAL)USAGE              0x00010031 Y(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0xC0,           // (MAIN)   END_COLLECTION     Logical
@@ -246,7 +266,7 @@ HID_REPORT_DESCRIPTOR       G_DefaultReportDescriptor[] = {
     0x75, 0x10,     //       (GLOBAL)REPORT_SIZE        0x10 (16) Number of bits per field
     0x09, 0x30,     //       (LOCAL)USAGE              0x00010030 X(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
-    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (2340)    //108 109
+    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0924 (2340)    //108 109
     0x09, 0x31,     //       (LOCAL)USAGE              0x00010031 Y(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0xC0,           // (MAIN)   END_COLLECTION     Logical
@@ -273,7 +293,7 @@ HID_REPORT_DESCRIPTOR       G_DefaultReportDescriptor[] = {
     0x75, 0x10,     //       (GLOBAL)REPORT_SIZE        0x10 (16) Number of bits per field
     0x09, 0x30,     //       (LOCAL)USAGE              0x00010030 X(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
-    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (2340)    //108 109
+    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0924 (2340)    //108 109
     0x09, 0x31,     //       (LOCAL)USAGE              0x00010031 Y(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0xC0,           // (MAIN)   END_COLLECTION     Logical
@@ -300,7 +320,7 @@ HID_REPORT_DESCRIPTOR       G_DefaultReportDescriptor[] = {
     0x75, 0x10,     //       (GLOBAL)REPORT_SIZE        0x10 (16) Number of bits per field
     0x09, 0x30,     //       (LOCAL)USAGE              0x00010030 X(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
-    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0438 (2340)    //108 109
+    0x26, 0x24, 0x09,   // (GLOBAL) LOGICAL_MAXIMUM    0x0924 (2340)    //108 109
     0x09, 0x31,     //       (LOCAL)USAGE              0x00010031 Y(Dynamic Value)
     0x81, 0x02,     //       (MAIN)INPUT              0x00000002 (1 field x 16 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0xC0,           // (MAIN)   END_COLLECTION     Logical
@@ -308,7 +328,7 @@ HID_REPORT_DESCRIPTOR       G_DefaultReportDescriptor[] = {
     0x05, 0x0D,     // (GLOBAL) USAGE_PAGE         0x000D Digitizer Device Page
     0x09, 0x54,     //     (LOCAL)USAGE              0x000D0054 Contact Count(Dynamic Value)
     0x75, 0x08,     //     (GLOBAL)REPORT_SIZE        0x08 (8) Number of bits per field
-    0x25, 0x0A,     //     (GLOBAL)LOGICAL_MAXIMUM    0x08 (8)
+    0x25, 0x0A,     //     (GLOBAL)LOGICAL_MAXIMUM    0x0A (10)
     0x81, 0x02,     //     (MAIN)INPUT              0x00000002 (1 field x 8 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
     0x09, 0x55,     //     (LOCAL)USAGE              0x000D0055 Contact Count Maximum(Static Value)
     0xB1, 0x02,     //     (MAIN)FEATURE            0x00000002 (1 field x 8 bits) 0 = Data 1 = Variable 0 = Absolute 0 = NoWrap 0 = Linear 0 = PrefState 0 = NoNull 0 = NonVolatile 0 = Bitmap
@@ -1439,6 +1459,7 @@ SetResetGpio(
     UCHAR value;
     WDF_MEMORY_DESCRIPTOR inputDescriptor;
     WDF_MEMORY_DESCRIPTOR outputDescriptor;
+    WDF_REQUEST_SEND_OPTIONS sendOptions;
 
     if (!pDevice->HasResetGpio || pDevice->ResetGpio == NULL) {
         return STATUS_SUCCESS;
@@ -1447,6 +1468,8 @@ SetResetGpio(
     value = 0;
     WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&inputDescriptor, &value, 1);
     WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&outputDescriptor, &value, 1);
+    WDF_REQUEST_SEND_OPTIONS_INIT(&sendOptions, WDF_REQUEST_SEND_OPTION_TIMEOUT);
+    sendOptions.Timeout = WDF_REL_TIMEOUT_IN_MS(1000);
 
     status = WdfIoTargetSendIoctlSynchronously(
         pDevice->ResetGpio,
@@ -1454,13 +1477,15 @@ SetResetGpio(
         IOCTL_GPIO_WRITE_PINS,
         &inputDescriptor,
         &outputDescriptor,
-        NULL,
+        &sendOptions,
         NULL);
     if (!NT_SUCCESS(status)) {
         return status;
     }
 
-    msleep(1);
+    // Android's S3706 driver holds reset for 10 ms and waits 80 ms after
+    // releasing it. Keep the longer release delay for the cold-boot case.
+    msleep(10);
 
     value = 1;
     status = WdfIoTargetSendIoctlSynchronously(
@@ -1469,13 +1494,13 @@ SetResetGpio(
         IOCTL_GPIO_WRITE_PINS,
         &inputDescriptor,
         &outputDescriptor,
-        NULL,
+        &sendOptions,
         NULL);
     if (!NT_SUCCESS(status)) {
         return status;
     }
 
-    msleep(200);
+    msleep(100);
     return STATUS_SUCCESS;
 }
 
@@ -1505,7 +1530,7 @@ OnInterruptIsr(
 
 --*/
 {
-    BOOLEAN fInterruptRecognized = TRUE;
+    BOOLEAN fInterruptRecognized = FALSE;
     WDFDEVICE device;
     PDEVICE_CONTEXT pDevice;
     NTSTATUS status;
@@ -1520,6 +1545,7 @@ OnInterruptIsr(
     // RMI4 (Synaptics S3706) touch report
     //
     {
+        UINT16   f01 = 0;
         UINT16   attention = 0;
         BYTE     addr;
         BYTE     buf[8 * 10];
@@ -1527,25 +1553,37 @@ OnInterruptIsr(
         int      i;
         int      out;
         NTSTATUS st;
+        USHORT   readLen;
 
         RtlZeroMemory(&readReport, sizeof(readReport));
+        readReport.reportId = TOUCH_REPORT_ID;
 
-        // read F01 data to clear the interrupt
-        if (g_F01_DataBase) {
-            UINT16 f01 = 0;
-            addr = g_F01_DataBase;
-            SpbWriteRead(pDevice, &addr, 1, (PVOID)&f01, 2, 0);
+        if (!g_F01_DataBase || !g_F12_DataBase) {
+            return FALSE;
         }
 
-        if (!g_F12_DataBase) {
-            return fInterruptRecognized;
+        //
+        // Reading F01 data clears the latched F01 interrupt. The device
+        // status is the low byte, the interrupt status is the high byte.
+        //
+        addr = g_F01_DataBase;
+        st = SpbWriteRead(pDevice, &addr, 1, &f01, 2, 0);
+        if (!NT_SUCCESS(st)) {
+            return FALSE;
+        }
+
+        // Only the F12 absolute-touch bit is enabled at start. If the
+        // device latched anything else, leave it unclaimed rather than
+        // looping on a source this driver does not service.
+        if (((f01 >> 8) & RMI_F01_IRQ_TOUCH) == 0) {
+            return FALSE;
         }
 
         // F12 attention = data_base + 3 (2 bytes, bits[9:0] = finger slots)
         addr = g_F12_DataBase + 3;
-        st = SpbWriteRead(pDevice, &addr, 1, (PVOID)&attention, 2, 0);
+        st = SpbWriteRead(pDevice, &addr, 1, &attention, 2, 0);
         if (!NT_SUCCESS(st)) {
-            return fInterruptRecognized;
+            return FALSE;
         }
 
         // Highest set slot + 1, same as the Android driver (slots are stable)
@@ -1554,36 +1592,44 @@ OnInterruptIsr(
             if (attention & (1 << i)) { n = i + 1; break; }
         }
 
-        if (n != 0) {
-            addr = g_F12_DataBase;
-            st = SpbWriteRead(pDevice, &addr, 1, buf, (USHORT)(8 * n), 0);
-            if (NT_SUCCESS(st)) {
-                out = 0;
-                for (i = 0; i < n; i++) {
-                    USHORT xCoord;
-                    USHORT yCoord;
-
-                    // status bits [1:0]: 0 = not present
-                    if ((buf[i * 8] & 0x03) == 0) {
-                        continue;
-                    }
-
-                    xCoord = ((buf[i * 8 + 2] & 0x0F) << 8) | buf[i * 8 + 1];
-                    yCoord = ((buf[i * 8 + 4] & 0x0F) << 8) | buf[i * 8 + 3];
-
-                    readReport.points[out * 6 + 0] = 0x07;      // Tip Switch | In Range | Confidence
-                    readReport.points[out * 6 + 1] = (BYTE)i;   // Contact Identifier = slot index
-                    readReport.points[out * 6 + 2] = xCoord & 0xFF;
-                    readReport.points[out * 6 + 3] = (xCoord >> 8) & 0xFF;
-                    readReport.points[out * 6 + 4] = yCoord & 0xFF;
-                    readReport.points[out * 6 + 5] = (yCoord >> 8) & 0xFF;
-                    out++;
-                }
-                readReport.DIG_TouchScreenContactCount = (BYTE)out;
-            }
+        //
+        // Always read at least one object. On a release (attention == 0)
+        // skipping this read leaves the F12 interrupt latched, and the
+        // level-triggered GpioInt fires again forever. The Android driver
+        // likewise reads at least 8 bytes in this case.
+        //
+        readLen = (n == 0) ? (USHORT)8 : (USHORT)(8 * n);
+        addr = g_F12_DataBase;
+        st = SpbWriteRead(pDevice, &addr, 1, buf, readLen, 0);
+        if (!NT_SUCCESS(st)) {
+            return FALSE;
         }
 
-        readReport.reportId = TOUCH_REPORT_ID;
+        if (n != 0) {
+            out = 0;
+            for (i = 0; i < n; i++) {
+                USHORT xCoord;
+                USHORT yCoord;
+
+                // status bits [1:0]: 0 = not present
+                if ((buf[i * 8] & 0x03) == 0) {
+                    continue;
+                }
+
+                xCoord = ((buf[i * 8 + 2] & 0x0F) << 8) | buf[i * 8 + 1];
+                yCoord = ((buf[i * 8 + 4] & 0x0F) << 8) | buf[i * 8 + 3];
+
+                readReport.points[out * 6 + 0] = 0x07;      // Tip Switch | In Range | Confidence
+                readReport.points[out * 6 + 1] = (BYTE)i;   // Contact Identifier = slot index
+                readReport.points[out * 6 + 2] = xCoord & 0xFF;
+                readReport.points[out * 6 + 3] = (xCoord >> 8) & 0xFF;
+                readReport.points[out * 6 + 4] = yCoord & 0xFF;
+                readReport.points[out * 6 + 5] = (yCoord >> 8) & 0xFF;
+                out++;
+            }
+            readReport.DIG_TouchScreenContactCount = (BYTE)out;
+        }
+
         pDevice->InputReport = readReport;
 
         status = WdfIoQueueRetrieveNextRequest(
@@ -1596,6 +1642,8 @@ OnInterruptIsr(
                 sizeof(readReport));
             WdfRequestComplete(request, status);
         }
+
+        fInterruptRecognized = TRUE;
     }
 
     return fInterruptRecognized;
@@ -1635,6 +1683,8 @@ SpbDeviceOpen(
     {
         goto exit;
     }
+    pDevice->SpbOpened = TRUE;
+    pDevice->TouchIrqEnabled = FALSE;
 
     status = SetResetGpio(pDevice);
     if (!NT_SUCCESS(status))
@@ -1656,6 +1706,7 @@ SpbDeviceOpen(
         // interrupt configuration.
         g_F12_DataBase = 0;
         g_F01_DataBase = 0;
+        g_F01_Ctrl00   = 0;
         g_F01_Ctrl01   = 0;
 
         // select page 0
@@ -1683,44 +1734,87 @@ SpbDeviceOpen(
             buf[0] != 0xFF && buf[1] != 0xFF &&
             buf[2] != 0xFF && buf[3] != 0xFF) {
             g_F01_DataBase = buf[3];
+            g_F01_Ctrl00   = buf[2];
             g_F01_Ctrl01   = buf[2] + 1;
         }
 
         pDevice->ReportDescriptor = G_DefaultReportDescriptor;
 
-        // clear pending interrupt bits
-        if (g_F01_DataBase) {
-            addr = g_F01_DataBase + 1;
-            st = SpbWriteRead(pDevice, &addr, 1, &tmp, 1, 0);
-            if (!NT_SUCCESS(st)) {
-                status = st;
-                goto exit;
-            }
-        }
-
-        // enable interrupts (F01 ctrl+1 = 0x7F)
-        if (g_F01_Ctrl01) {
-            w[0] = g_F01_Ctrl01; w[1] = 0x7F;
-            st = SpbDeviceWrite(pDevice, w, 2);
-            if (!NT_SUCCESS(st)) {
-                status = st;
-                goto exit;
-            }
-        }
-
         // No RMI4 PDT -> either the panel is held in reset or I2C is wrong.
         // Fail the start so Device Manager shows a problem instead of a HID
         // touch device that never reports.
-        if (!g_F12_DataBase || !g_F01_DataBase) {
+        if (!g_F12_DataBase || !g_F01_DataBase || !g_F01_Ctrl00) {
             status = STATUS_IO_DEVICE_ERROR;
             goto exit;
         }
+
+        // Leave sleep mode and tell the controller the host has configured
+        // it. Both the Android driver (configuration_init) and rmi_f01 do
+        // this before enabling interrupts. Without it the device can stay
+        // "unconfigured" and keep its attention line asserted.
+        addr = g_F01_Ctrl00;
+        st = SpbWriteRead(pDevice, &addr, 1, &tmp, 1, 0);
+        if (!NT_SUCCESS(st)) {
+            status = st;
+            goto exit;
+        }
+        tmp = (BYTE)((tmp & 0xF8) | 0x80);
+        w[0] = g_F01_Ctrl00; w[1] = tmp;
+        st = SpbDeviceWrite(pDevice, w, 2);
+        if (!NT_SUCCESS(st)) {
+            status = st;
+            goto exit;
+        }
+
+        // Clear pending interrupt bits.
+        addr = g_F01_DataBase + 1;
+        st = SpbWriteRead(pDevice, &addr, 1, &tmp, 1, 0);
+        if (!NT_SUCCESS(st)) {
+            status = st;
+            goto exit;
+        }
+
+        // If the device still reports unconfigured, do not enable its
+        // interrupt: that condition can hold the attention line low.
+        addr = g_F01_DataBase;
+        st = SpbWriteRead(pDevice, &addr, 1, &tmp, 1, 0);
+        if (!NT_SUCCESS(st)) {
+            status = st;
+            goto exit;
+        }
+        if (tmp & 0x80) {
+            status = STATUS_IO_DEVICE_ERROR;
+            goto exit;
+        }
+
+        // Write the F01 interrupt-control register.
+        w[0] = g_F01_Ctrl01;
+#if TOUCH_DIAG_I2C_ONLY
+        // Diagnostic: keep the controller's own INT output disabled; the
+        // WDF/GPIO interrupt is also not enabled below.
+        w[1] = 0x00;
+#else
+        // Enable only the F12 absolute-touch source. The previous 0x7F
+        // enabled every RMI source (relative data, buttons, health), none
+        // of which this driver services.
+        w[1] = RMI_F01_IRQ_TOUCH;
+#endif
+        st = SpbDeviceWrite(pDevice, w, 2);
+        if (!NT_SUCCESS(st)) {
+            status = st;
+            goto exit;
+        }
+#if !TOUCH_DIAG_I2C_ONLY
+        pDevice->TouchIrqEnabled = TRUE;
+#endif
     }
 
     // Enable the interrupt only when the ACPI GpioInt was translated.
+#if !TOUCH_DIAG_I2C_ONLY
     if (pDevice->Interrupt != NULL) {
         WdfInterruptEnable(pDevice->Interrupt);
     }
+#endif
 
 exit:
     return status;
@@ -1734,7 +1828,17 @@ SpbDeviceClose(
         WdfInterruptDisable(pDevice->Interrupt);
     }
 
-    WdfIoTargetClose(pDevice->SpbController);
+    if (pDevice->SpbOpened) {
+        if (pDevice->TouchIrqEnabled && g_F01_Ctrl01) {
+            BYTE w[2];
+            w[0] = g_F01_Ctrl01;
+            w[1] = 0x00;
+            (VOID)SpbDeviceWrite(pDevice, w, 2);
+            pDevice->TouchIrqEnabled = FALSE;
+        }
+        WdfIoTargetClose(pDevice->SpbController);
+        pDevice->SpbOpened = FALSE;
+    }
 }
 NTSTATUS
 SpbDeviceWrite(
@@ -1873,7 +1977,10 @@ _SpbSequence(
 
 exit:
 
-	WdfObjectDelete(memorySequence);
+	if (memorySequence != NULL)
+	{
+		WdfObjectDelete(memorySequence);
+	}
 	return status;
 }
 
