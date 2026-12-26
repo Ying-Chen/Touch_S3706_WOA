@@ -249,8 +249,10 @@ F12/F01 PDT reads) and then 3 (full init). Keep `TOUCH_DIAG_NO_IRQ=1` until the
 I2C path is stable.
 
 `TOUCH_DIAG_SKIP_RESET=1` and `TOUCH_DIAG_SKIP_SPB_OPEN=1` remain available for
-further bisection. Set all switches to `0` for normal operation (or override
-with `/D...=0`). The older `SKIP_I2C=1` still means "perform no RMI4 I2C".
+further bisection. For normal operation set `TOUCH_DIAG_NO_IRQ` and all
+`TOUCH_DIAG_SKIP_*` switches to `0`, and set `TOUCH_DIAG_I2C_STAGE` to `3`
+(`3` is the full init; `0` is not a valid stage). The older `SKIP_I2C=1`
+still means "perform no RMI4 I2C".
 
 ## Startup timeouts and WinPE
 

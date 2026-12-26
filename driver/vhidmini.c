@@ -54,6 +54,21 @@ Environment:
 #define TOUCH_DIAG_I2C_STAGE 1
 #endif
 
+//
+// Volatile so the compiler cannot fold the diagnostic stage and mark the
+// remaining init code as unreachable (C4702 is treated as an error here).
+//
+volatile ULONG g_TouchDiagI2cStage = TOUCH_DIAG_I2C_STAGE;
+
+#if (TOUCH_DIAG_NO_IRQ || TOUCH_DIAG_SKIP_I2C || TOUCH_DIAG_SKIP_RESET || TOUCH_DIAG_SKIP_SPB_OPEN) && (TOUCH_DIAG_I2C_STAGE <= 2)
+//
+// The diagnostic stage early-return intentionally leaves the rest of the
+// init code unreachable for the optimizer. Do not fail the diagnostic build
+// on that (the normal build does not enable this pragma).
+//
+#pragma warning(disable: 4702)
+#endif
+
 /* RMI4 register bases for Synaptics S3706 (parsed at init) */
 BYTE g_F12_DataBase = 0;
 BYTE g_F01_DataBase = 0;
@@ -1750,10 +1765,10 @@ SpbDeviceOpen(
             status = st;
             goto exit;
         }
-#if TOUCH_DIAG_I2C_STAGE <= 1
-        status = STATUS_SUCCESS;
-        goto exit;
-#endif
+        if (g_TouchDiagI2cStage <= 1) {
+            status = STATUS_SUCCESS;
+            goto exit;
+        }
         msleep(10);
 
         // F12 (2D touch) PDT @ 0xDD: query/cmd/ctrl/data
@@ -1786,10 +1801,10 @@ SpbDeviceOpen(
             goto exit;
         }
 
-#if TOUCH_DIAG_I2C_STAGE <= 2
-        status = STATUS_SUCCESS;
-        goto exit;
-#endif
+        if (g_TouchDiagI2cStage <= 2) {
+            status = STATUS_SUCCESS;
+            goto exit;
+        }
 
         // Leave sleep mode and tell the controller the host has configured
         // it. Both the Android driver (configuration_init) and rmi_f01 do
