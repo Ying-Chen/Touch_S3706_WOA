@@ -1727,6 +1727,17 @@ OnInterruptIsr(
                 out++;
             }
             readReport.DIG_TouchScreenContactCount = (BYTE)out;
+        } else {
+            //
+            // Windows releases a HID touch contact on an explicit Tip Switch
+            // = 0 point.  A report with Contact Count 0 can leave the last
+            // contact active (and the next touch then becomes a move of that
+            // old contact).  The Synaptics Windows references (s3910/atoll)
+            // send a leave point in this all-up case.
+            //
+            readReport.points[0] = 0x06; // In Range + Confidence, Tip Switch off
+            readReport.points[1] = 0x00; // contact identifier
+            readReport.DIG_TouchScreenContactCount = 1;
         }
 
         //

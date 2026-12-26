@@ -249,6 +249,14 @@ instead of waiting for another touch interrupt. The lock also protects
 F12 attention bit is checked per slot (attention && status != 0), matching the
 Android/OPPO reference, so stale slots cannot keep a released contact alive.
 
+The all-up report also needs an explicit leave point. Windows releases a HID
+touch contact on a report containing a point with the Tip Switch cleared
+(`0x06` = In Range + Confidence); a Contact Count of 0 can leave the last
+contact active.
+The Synaptics Windows references (`s3910`, `atoll`) send exactly this leave
+point, so the `attention == 0` path now reports one leave point with Contact
+Count 1 instead of an empty report.
+
 ### Diagnostic build (temporary)
 
 Current switches in `driver/vhidmini.c`:
