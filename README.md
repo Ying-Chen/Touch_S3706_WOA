@@ -202,7 +202,7 @@ for slot in 0..highest_set:
     y = ((data[slot*8+4] & 0x0F) << 8) | data[slot*8+3]
 ```
 
-### Interrupt-storm fixes (system hang when the touch driver starts)
+### Interrupt-storm hardening
 
 The TSC1 GpioInt is level-triggered (ActiveLow). A level interrupt must be
 acknowledged in the device on every invocation, otherwise the GPIO line stays
@@ -225,13 +225,27 @@ interrupt. This prevents a failed I2C read from turning into a claimed
 interrupt loop. On D0 exit the driver writes 0 to the F01 interrupt control
 register before closing the I2C target.
 
+Note: the no-interrupt diagnostic build below still hangs, so the current
+startup hang is in the reset/I2C/QUP path, not in the ISR path. These ISR
+hardening changes remain in place for the normal build.
+
 ### Diagnostic build (temporary)
 
-`TOUCH_DIAG_I2C_ONLY` is currently `1` in `driver/vhidmini.c`. This build
-performs the reset and the full RMI4 I2C initialization, but writes `0` to the
-F01 interrupt-control register and never calls `WdfInterruptEnable`. Use it to
-distinguish an I2C/QUP hang (the system still hangs) from an interrupt/ISR
-hang (the system stays stable). Set it to `0` for normal operation.
+Current switches in `driver/vhidmini.c`:
+
+- `TOUCH_DIAG_NO_IRQ=1`: disable the controller's F01 interrupt output and
+  never call `WdfInterruptEnable`.
+- `TOUCH_DIAG_SKIP_I2C=1`: open the I2C target but perform no RMI4 I2C
+  transaction.
+- `TOUCH_DIAG_SKIP_RESET=0`: still toggle the reset GPIO.
+- `TOUCH_DIAG_SKIP_SPB_OPEN=0`: still open the I2C target.
+
+The current build therefore does the GPIO8 reset and opens the I2C target, but
+does no RMI4 I2C transaction and enables no interrupt. If it still hangs, set
+`TOUCH_DIAG_SKIP_RESET=1` to also remove the reset; if that still hangs, the
+issue is in the target open / driver start rather than the touch bus. Setting
+`TOUCH_DIAG_SKIP_SPB_OPEN=1` skips the target open too (HID/driver start only).
+Set all four switches to `0` for normal operation (or override with `/D...=0`).
 
 ## Startup timeouts and WinPE
 

@@ -19,14 +19,29 @@ Environment:
 #include "vhidmini.h"
 
 //
-// Diagnostic switch: 1 = run the reset and the full RMI4 I2C init, but leave
-// the controller's F01 INT output and the WDF/GPIO interrupt disabled. Use
-// this build to check whether the system hang is caused by the I2C/QUP path
-// or by the interrupt/ISR path. Set to 0 for normal operation, or override
-// with /DTOUCH_DIAG_I2C_ONLY=0.
+// Diagnostic switch: 1 = leave the controller's F01 INT output and the
+// WDF/GPIO interrupt disabled. Combine with the skips below for the
+// no-I2C/no-reset bisection. Set to 0 for normal operation (or override
+// with /DTOUCH_DIAG_NO_IRQ=0).
 //
-#ifndef TOUCH_DIAG_I2C_ONLY
-#define TOUCH_DIAG_I2C_ONLY 1
+#ifndef TOUCH_DIAG_NO_IRQ
+#define TOUCH_DIAG_NO_IRQ 1
+#endif
+
+//
+// Further diagnostic skips (only meaningful for diagnostic builds):
+//   TOUCH_DIAG_SKIP_I2C   1 = open the I2C target but do no RMI4 transaction.
+//   TOUCH_DIAG_SKIP_RESET 1 = do not toggle the reset GPIO.
+//   TOUCH_DIAG_SKIP_SPB_OPEN 1 = do not open the I2C target at all.
+//
+#ifndef TOUCH_DIAG_SKIP_I2C
+#define TOUCH_DIAG_SKIP_I2C 1
+#endif
+#ifndef TOUCH_DIAG_SKIP_RESET
+#define TOUCH_DIAG_SKIP_RESET 0
+#endif
+#ifndef TOUCH_DIAG_SKIP_SPB_OPEN
+#define TOUCH_DIAG_SKIP_SPB_OPEN 0
 #endif
 
 /* RMI4 register bases for Synaptics S3706 (parsed at init) */
@@ -1654,6 +1669,12 @@ SpbDeviceOpen(
     _In_  PDEVICE_CONTEXT  pDevice
 )
 {
+#if TOUCH_DIAG_SKIP_SPB_OPEN
+    UNREFERENCED_PARAMETER(pDevice);
+    pDevice->SpbOpened = FALSE;
+    pDevice->TouchIrqEnabled = FALSE;
+    return STATUS_SUCCESS;
+#else
     WDF_IO_TARGET_OPEN_PARAMS  openParams;
     NTSTATUS status;
     DECLARE_UNICODE_STRING_SIZE(DevicePath, RESOURCE_HUB_PATH_SIZE);
@@ -1686,12 +1707,15 @@ SpbDeviceOpen(
     pDevice->SpbOpened = TRUE;
     pDevice->TouchIrqEnabled = FALSE;
 
+#if !TOUCH_DIAG_SKIP_RESET
     status = SetResetGpio(pDevice);
     if (!NT_SUCCESS(status))
     {
         goto exit;
     }
+#endif
 
+#if !TOUCH_DIAG_SKIP_I2C
     //
     // RMI4 (Synaptics S3706) initialization
     //
@@ -1789,7 +1813,7 @@ SpbDeviceOpen(
 
         // Write the F01 interrupt-control register.
         w[0] = g_F01_Ctrl01;
-#if TOUCH_DIAG_I2C_ONLY
+#if TOUCH_DIAG_NO_IRQ
         // Diagnostic: keep the controller's own INT output disabled; the
         // WDF/GPIO interrupt is also not enabled below.
         w[1] = 0x00;
@@ -1804,13 +1828,20 @@ SpbDeviceOpen(
             status = st;
             goto exit;
         }
-#if !TOUCH_DIAG_I2C_ONLY
+#if !TOUCH_DIAG_NO_IRQ
         pDevice->TouchIrqEnabled = TRUE;
 #endif
     }
+#else
+    g_F12_DataBase = 0;
+    g_F01_DataBase = 0;
+    g_F01_Ctrl00   = 0;
+    g_F01_Ctrl01   = 0;
+    pDevice->ReportDescriptor = G_DefaultReportDescriptor;
+#endif
 
     // Enable the interrupt only when the ACPI GpioInt was translated.
-#if !TOUCH_DIAG_I2C_ONLY
+#if !TOUCH_DIAG_NO_IRQ && !TOUCH_DIAG_SKIP_I2C && !TOUCH_DIAG_SKIP_RESET
     if (pDevice->Interrupt != NULL) {
         WdfInterruptEnable(pDevice->Interrupt);
     }
@@ -1818,6 +1849,7 @@ SpbDeviceOpen(
 
 exit:
     return status;
+#endif
 }
 VOID
 SpbDeviceClose(
