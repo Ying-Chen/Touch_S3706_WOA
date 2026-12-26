@@ -198,7 +198,8 @@ read  F01_DATA_BASE, 2 bytes             ; clear; check interrupt status bit 2
 read  F12_DATA_BASE+3, 2 bytes           ; attention bitmap (10 slots)
 read  F12_DATA_BASE, 8 * max(1, slots)   ; ALWAYS; also clears the F12 interrupt
 for slot in 0..highest_set:
-    if (data[slot*8 + 0] & 0x03) == 0: skip
+    if ((attention & (1 << slot)) == 0): skip
+    if data[slot*8 + 0] == 0: skip
     x = ((data[slot*8+2] & 0x0F) << 8) | data[slot*8+1]
     y = ((data[slot*8+4] & 0x0F) << 8) | data[slot*8+3]
 ```
@@ -231,6 +232,23 @@ ISR: the missing I2C8 QUP entry (clocks/NoC/pinmux) and the TSC1 touch LDO votes
 were added to the firmware. The no-interrupt builds are now stable. These ISR
 hardening changes remain in place for the normal build.
 
+### Release-report delivery
+
+HIDCLASS normally has a read request pending, but there is a gap between
+completing one report and posting the next read. If the final contact-up
+report arrives in that gap, the old code stored it in `InputReport` and only
+completed a request on the next interrupt. The next finger-down report could
+then overwrite the stored up report: Windows kept the old contact active and
+the next touch looked like a drag (the desktop selection box or paint stroke
+connected to the previous one).
+
+The ISR now records the latest report and an `InputReportPending` flag under a
+WDF spinlock. A new `ReadReport` hands out the pending report immediately
+instead of waiting for another touch interrupt. The lock also protects
+`GetInputReport`, and `OnD0Entry` clears any pre-suspend pending report. The
+F12 attention bit is checked per slot (attention && status != 0), matching the
+Android/OPPO reference, so stale slots cannot keep a released contact alive.
+
 ### Diagnostic build (temporary)
 
 Current switches in `driver/vhidmini.c`:
@@ -246,9 +264,10 @@ The `TOUCH_DIAG_SKIP_I2C=1` build (no RMI4 I2C, no IRQ), the stage 1 build
 (page-select write only) and the stage 3 build (full RMI4 init, no IRQ) are all
 stable with the fixed firmware; stage 3 showed no yellow mark, so the full RMI4
 init succeeded. The current build enables the F01 touch interrupt and
-`WdfInterruptEnable` for the first time. If touch reports, these diagnostic
-switches can be removed. If the system hangs again, set `TOUCH_DIAG_NO_IRQ=1`
-to return to the no-interrupt build.
+`WdfInterruptEnable`; touch now works, and the release-report delivery fix
+above is included. The diagnostic switches can be removed after the stress
+tests pass. If the system hangs again, set `TOUCH_DIAG_NO_IRQ=1` to return to
+the no-interrupt build.
 
 `TOUCH_DIAG_SKIP_RESET=1` and `TOUCH_DIAG_SKIP_SPB_OPEN=1` remain available for
 further bisection. For normal operation set `TOUCH_DIAG_NO_IRQ` and all
@@ -303,9 +322,10 @@ applies.
 
 `tools/touchtester/` contains an ARM64 Win32 paint/stress tester built by
 `.github/workflows/build-touchtester.yml`. It uses no WDK, only MSVC and the
-Windows SDK. It draws every WM_TOUCH contact with its ID, records contact
-counts, press/release counts, full-release transitions and a 1..10 contact
-histogram, and runs a 30-second stress session with a summary. See
+Windows SDK. It draws every WM_TOUCH contact (with an ID label on
+press/release), records contact counts, press/release counts, full-release
+transitions and a 1..10 contact histogram, and runs a 30-second stress
+session with a summary. See
 `tools/touchtester/README.md` for the WinPE test procedure.
 
 ## Reference drivers

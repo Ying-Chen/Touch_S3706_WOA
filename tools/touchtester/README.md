@@ -70,3 +70,20 @@ a raw HID report reader to check the driver's multi-touch report independently.
 
 The tester deliberately does not simulate touch input; it reports the real
 WM_TOUCH contacts from the panel and the Windows touch stack.
+
+## If a new stroke joins the previous one
+
+The tester draws an `ID n` label only when a contact goes down or up, and
+repaints only the changed region. If lifting a finger and drawing elsewhere
+produces a connecting line:
+
+- Watch `Contacts` after lifting. If it stays above 0 (or only returns to 0
+  when the next touch arrives), the release report was not delivered before
+  the new touch.
+- If the new stroke has no new `ID` label at its start, the touch stack sent
+  it as a MOVE of the old contact, not as a new DOWN.
+- The header's `Down` and `Releases` counters will show the missing release.
+
+That points at the touch driver / HID report delivery path, not at the
+paint rendering. Capture `Contacts`, `Down`, `Up`, and `Releases` around the
+failure before changing the driver.

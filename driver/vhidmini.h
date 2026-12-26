@@ -68,6 +68,8 @@ typedef struct _DEVICE_CONTEXT
     HID_DESCRIPTOR          HidDescriptor;
     PHID_REPORT_DESCRIPTOR  ReportDescriptor;
     inputReport54_t         InputReport;
+    WDFSPINLOCK             InputReportLock;
+    BOOLEAN                 InputReportPending;
 
     LARGE_INTEGER           PeripheralId;
     WDFINTERRUPT            Interrupt;

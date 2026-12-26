@@ -1,8 +1,9 @@
 /*
  * S3706 multi-touch paint/stress tester (ARM64, Win32, no WDK).
  *
- * Draws a circle and an ID for every contact delivered through WM_TOUCH and
- * records frame/contact/release/histogram counters.  The top bar has
+ * Draws a trail for every contact delivered through WM_TOUCH (circle + ID
+ * label on press/release) and records frame/contact/release/histogram
+ * counters.  The top bar has
  * STRESS/CLEAR/EXIT buttons (mouse or primary-finger tap) and a 30 second
  * stress timer.  It deliberately uses WM_TOUCH, not HID input reports, so it
  * exercises the Windows touch stack end to end.
@@ -61,6 +62,8 @@ static int g_width = 0;
 static int g_height = 0;
 static HFONT g_font = NULL;
 static HFONT g_fontSmall = NULL;
+static HPEN g_pens[MAX_CONTACTS];
+static HBRUSH g_brushes[MAX_CONTACTS];
 
 static const COLORREF g_colors[MAX_CONTACTS] = {
     RGB(255, 80, 80),
@@ -147,46 +150,66 @@ static Contact *add_contact(DWORD id, int x, int y)
     return free_c;
 }
 
-static COLORREF contact_color(DWORD id)
+static void create_drawing_objects(void)
 {
-    return g_colors[id % MAX_CONTACTS];
+    int i;
+    for (i = 0; i < MAX_CONTACTS; i++) {
+        g_pens[i] = CreatePen(PS_SOLID, 4, g_colors[i]);
+        g_brushes[i] = CreateSolidBrush(g_colors[i]);
+    }
+}
+
+static void destroy_drawing_objects(void)
+{
+    int i;
+    for (i = 0; i < MAX_CONTACTS; i++) {
+        if (g_pens[i] != NULL) {
+            DeleteObject(g_pens[i]);
+            g_pens[i] = NULL;
+        }
+        if (g_brushes[i] != NULL) {
+            DeleteObject(g_brushes[i]);
+            g_brushes[i] = NULL;
+        }
+    }
 }
 
 static void draw_line(DWORD id, int x1, int y1, int x2, int y2)
 {
-    HPEN pen;
+    int idx = (int)(id % MAX_CONTACTS);
     HGDIOBJ old;
 
-    if (g_memDC == NULL)
+    if (g_memDC == NULL || g_pens[idx] == NULL)
         return;
 
-    pen = CreatePen(PS_SOLID, 4, contact_color(id));
-    old = SelectObject(g_memDC, pen);
+    old = SelectObject(g_memDC, g_pens[idx]);
     MoveToEx(g_memDC, x1, y1, NULL);
     LineTo(g_memDC, x2, y2);
     SelectObject(g_memDC, old);
-    DeleteObject(pen);
 }
 
 static void draw_circle(DWORD id, int x, int y)
 {
-    HBRUSH brush;
-    HPEN pen;
-    HGDIOBJ oldBrush, oldPen, oldFont = NULL;
-    char label[32];
+    int idx = (int)(id % MAX_CONTACTS);
+    HGDIOBJ oldPen, oldBrush;
 
-    if (g_memDC == NULL)
+    if (g_memDC == NULL || g_pens[idx] == NULL || g_brushes[idx] == NULL)
         return;
 
-    pen = CreatePen(PS_SOLID, 2, contact_color(id));
-    brush = CreateSolidBrush(contact_color(id));
-    oldPen = SelectObject(g_memDC, pen);
-    oldBrush = SelectObject(g_memDC, brush);
+    oldPen = SelectObject(g_memDC, g_pens[idx]);
+    oldBrush = SelectObject(g_memDC, g_brushes[idx]);
     Ellipse(g_memDC, x - 18, y - 18, x + 18, y + 18);
     SelectObject(g_memDC, oldBrush);
     SelectObject(g_memDC, oldPen);
-    DeleteObject(brush);
-    DeleteObject(pen);
+}
+
+static void draw_label(DWORD id, int x, int y)
+{
+    char label[32];
+    HGDIOBJ oldFont = NULL;
+
+    if (g_memDC == NULL)
+        return;
 
     sprintf_s(label, sizeof(label), "ID %u", (unsigned)id);
     if (g_fontSmall != NULL)
@@ -196,6 +219,42 @@ static void draw_circle(DWORD id, int x, int y)
     TextOutA(g_memDC, x + 22, y - 10, label, (int)strlen(label));
     if (g_fontSmall != NULL)
         SelectObject(g_memDC, oldFont);
+}
+
+static void add_dirty_rect(RECT *dirty, BOOL *valid, int left, int top, int right, int bottom)
+{
+    RECT r;
+    RECT u;
+
+    r.left = left;
+    r.top = top;
+    r.right = right;
+    r.bottom = bottom;
+    if (!*valid) {
+        *dirty = r;
+        *valid = TRUE;
+    } else if (UnionRect(&u, dirty, &r)) {
+        *dirty = u;
+    }
+}
+
+static void add_dirty_segment(RECT *dirty, BOOL *valid,
+                              int x1, int y1, int x2, int y2, BOOL label)
+{
+    int left = (x1 < x2 ? x1 : x2) - 26;
+    int top = (y1 < y2 ? y1 : y2) - 26;
+    int right = (x1 > x2 ? x1 : x2) + 26;
+    int bottom = (y1 > y2 ? y1 : y2) + 26;
+
+    if (label) {
+        if (x2 + 160 > right)
+            right = x2 + 160;
+        if (y2 + 28 > bottom)
+            bottom = y2 + 28;
+        if (y2 - 12 < top)
+            top = y2 - 12;
+    }
+    add_dirty_rect(dirty, valid, left, top, right, bottom);
 }
 
 static void destroy_backbuffer(void)
@@ -266,8 +325,10 @@ static void clear_canvas(HWND hwnd)
     DeleteObject(black);
 
     for (i = 0; i < MAX_CONTACTS; i++) {
-        if (g_contacts[i].active)
+        if (g_contacts[i].active) {
             draw_circle(g_contacts[i].id, g_contacts[i].x, g_contacts[i].y);
+            draw_label(g_contacts[i].id, g_contacts[i].x, g_contacts[i].y);
+        }
     }
 
     InvalidateRect(hwnd, NULL, FALSE);
@@ -479,6 +540,9 @@ static void handle_touch(HWND hwnd, WPARAM wParam, LPARAM lParam)
     PTOUCHINPUT inputs;
     UINT i;
     BOOL hadActive;
+    RECT dirty;
+    RECT headerRect;
+    BOOL dirtyValid = FALSE;
 
     if (count == 0)
         return;
@@ -516,28 +580,37 @@ static void handle_touch(HWND hwnd, WPARAM wParam, LPARAM lParam)
                 }
                 g_down++;
                 draw_circle(ti->dwID, x, y);
+                draw_label(ti->dwID, x, y);
+                add_dirty_segment(&dirty, &dirtyValid, x, y, x, y, TRUE);
             } else {
                 add_ignored(ti->dwID);
             }
         } else if (ti->dwFlags & TOUCHEVENTF_MOVE) {
             Contact *c = find_contact(ti->dwID);
             if (c != NULL) {
-                draw_line(ti->dwID, c->px, c->py, x, y);
+                int oldx = c->px;
+                int oldy = c->py;
+                draw_line(ti->dwID, oldx, oldy, x, y);
                 c->x = x;
                 c->y = y;
                 c->px = x;
                 c->py = y;
                 g_moves++;
                 draw_circle(ti->dwID, x, y);
+                add_dirty_segment(&dirty, &dirtyValid, oldx, oldy, x, y, FALSE);
             } else if (!is_ignored(ti->dwID)) {
                 add_contact(ti->dwID, x, y);
                 g_down++;
                 draw_circle(ti->dwID, x, y);
+                draw_label(ti->dwID, x, y);
+                add_dirty_segment(&dirty, &dirtyValid, x, y, x, y, TRUE);
             }
         } else if (ti->dwFlags & TOUCHEVENTF_UP) {
             Contact *c = find_contact(ti->dwID);
             if (c != NULL) {
                 draw_line(ti->dwID, c->px, c->py, x, y);
+                draw_label(ti->dwID, x, y);
+                add_dirty_segment(&dirty, &dirtyValid, c->px, c->py, x, y, TRUE);
                 c->px = x;
                 c->py = y;
                 remove_contact(c);
@@ -561,7 +634,13 @@ static void handle_touch(HWND hwnd, WPARAM wParam, LPARAM lParam)
     if (hadActive && g_active == 0)
         g_fullReleases++;
 
-    InvalidateRect(hwnd, NULL, FALSE);
+    if (dirtyValid)
+        InvalidateRect(hwnd, &dirty, FALSE);
+    headerRect.left = 0;
+    headerRect.top = 0;
+    headerRect.right = g_width;
+    headerRect.bottom = HEADER_H;
+    InvalidateRect(hwnd, &headerRect, FALSE);
 }
 
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
@@ -575,6 +654,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
                                   ANSI_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                   CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, "Segoe UI");
         g_touchRegistered = RegisterTouchWindow(hwnd, 0) ? TRUE : FALSE;
+        create_drawing_objects();
         create_backbuffer(hwnd);
         SetTimer(hwnd, UI_TIMER_ID, 200, NULL);
         return 0;
@@ -692,6 +772,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
         }
         KillTimer(hwnd, UI_TIMER_ID);
         destroy_backbuffer();
+        destroy_drawing_objects();
         if (g_font != NULL) {
             DeleteObject(g_font);
             g_font = NULL;

@@ -469,6 +469,7 @@ Return Value:
 {
     NTSTATUS                status;
     WDF_OBJECT_ATTRIBUTES   deviceAttributes;
+    WDF_OBJECT_ATTRIBUTES   spinlockAttributes;
     WDFDEVICE               device;
     PDEVICE_CONTEXT         deviceContext;
     PHID_DEVICE_ATTRIBUTES  hidAttributes;
@@ -503,6 +504,18 @@ Return Value:
 
     deviceContext = GetDeviceContext(device);
     deviceContext->Device       = device;
+
+    RtlZeroMemory(&deviceContext->InputReport, sizeof(deviceContext->InputReport));
+    deviceContext->InputReport.reportId = TOUCH_REPORT_ID;
+    deviceContext->InputReportPending = FALSE;
+
+    WDF_OBJECT_ATTRIBUTES_INIT(&spinlockAttributes);
+    spinlockAttributes.ParentObject = device;
+    status = WdfSpinlockCreate(&spinlockAttributes,
+                               &deviceContext->InputReportLock);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
 
     hidAttributes = &deviceContext->HidDeviceAttributes;
     RtlZeroMemory(hidAttributes, sizeof(HID_DEVICE_ATTRIBUTES));
@@ -764,6 +777,15 @@ OnD0Entry(
         return status;
     }
 
+    //
+    // Do not hand a pre-suspend report to a new read request after resume.
+    //
+    WdfSpinlockAcquire(pDevice->InputReportLock);
+    RtlZeroMemory(&pDevice->InputReport, sizeof(pDevice->InputReport));
+    pDevice->InputReport.reportId = TOUCH_REPORT_ID;
+    pDevice->InputReportPending = FALSE;
+    WdfSpinlockRelease(pDevice->InputReportLock);
+
     status = SpbDeviceOpen(pDevice);
 
     return status;
@@ -796,6 +818,12 @@ OnD0Exit(
     PDEVICE_CONTEXT pDevice = GetDeviceContext(FxDevice);
 
     SpbDeviceClose(pDevice);
+
+    WdfSpinlockAcquire(pDevice->InputReportLock);
+    RtlZeroMemory(&pDevice->InputReport, sizeof(pDevice->InputReport));
+    pDevice->InputReport.reportId = TOUCH_REPORT_ID;
+    pDevice->InputReportPending = FALSE;
+    WdfSpinlockRelease(pDevice->InputReportLock);
 
     if (pDevice->SpbController != WDF_NO_HANDLE)
     {
@@ -1094,6 +1122,29 @@ Return Value:
 --*/
 {
     NTSTATUS                status;
+    inputReport54_t         report;
+    BOOLEAN                 haveReport = FALSE;
+
+    //
+    // A report may have arrived while HIDCLASS had no read request pending
+    // (for example the final contact-up report right after the previous
+    // report was consumed).  Deliver that stored report immediately to this
+    // new request instead of waiting for another touch interrupt, which
+    // could be the next finger-down report and would overwrite the release.
+    //
+    WdfSpinlockAcquire(QueueContext->DeviceContext->InputReportLock);
+    if (QueueContext->DeviceContext->InputReportPending) {
+        report = QueueContext->DeviceContext->InputReport;
+        QueueContext->DeviceContext->InputReportPending = FALSE;
+        haveReport = TRUE;
+    }
+    WdfSpinlockRelease(QueueContext->DeviceContext->InputReportLock);
+
+    if (haveReport) {
+        status = RequestCopyFromBuffer(Request, &report, sizeof(report));
+        *CompleteRequest = TRUE;
+        return status;
+    }
 
     //
     // forward the request to manual queue
@@ -1173,6 +1224,7 @@ GetInputReport(
 {
     NTSTATUS status;
     HID_XFER_PACKET packet;
+    inputReport54_t report;
 
     status = RequestGetHidXferPacket_ToReadFromDevice(Request, &packet);
     if (!NT_SUCCESS(status)) {
@@ -1187,8 +1239,10 @@ GetInputReport(
         return STATUS_INVALID_BUFFER_SIZE;
     }
 
-    RtlCopyMemory(packet.reportBuffer, &QueueContext->DeviceContext->InputReport,
-                  sizeof(inputReport54_t));
+    WdfSpinlockAcquire(QueueContext->DeviceContext->InputReportLock);
+    report = QueueContext->DeviceContext->InputReport;
+    WdfSpinlockRelease(QueueContext->DeviceContext->InputReportLock);
+    RtlCopyMemory(packet.reportBuffer, &report, sizeof(inputReport54_t));
     WdfRequestSetInformation(Request, sizeof(inputReport54_t));
     return STATUS_SUCCESS;
 }
@@ -1651,8 +1705,13 @@ OnInterruptIsr(
                 USHORT xCoord;
                 USHORT yCoord;
 
-                // status bits [1:0]: 0 = not present
-                if ((buf[i * 8] & 0x03) == 0) {
+                // The F12 attention bit is the authoritative present mask;
+                // status == 0 is an empty/invalid slot.  This matches the
+                // Android/OPPO reference (attention && status != 0).
+                if ((attention & (1 << i)) == 0) {
+                    continue;
+                }
+                if (buf[i * 8] == 0) {
                     continue;
                 }
 
@@ -1670,16 +1729,44 @@ OnInterruptIsr(
             readReport.DIG_TouchScreenContactCount = (BYTE)out;
         }
 
+        //
+        // Keep the latest report and mark it pending.  If HIDCLASS has no
+        // read request pending right now, ReadReport will hand this report
+        // to the next request instead of losing it to a later touch report.
+        //
+        WdfSpinlockAcquire(pDevice->InputReportLock);
         pDevice->InputReport = readReport;
+        pDevice->InputReportPending = TRUE;
+        WdfSpinlockRelease(pDevice->InputReportLock);
 
         status = WdfIoQueueRetrieveNextRequest(
             pDevice->ManualQueue,
             &request);
 
         if (NT_SUCCESS(status)) {
+            inputReport54_t reportToSend;
+            BOOLEAN haveReport = FALSE;
+
+            WdfSpinlockAcquire(pDevice->InputReportLock);
+            if (pDevice->InputReportPending) {
+                reportToSend = pDevice->InputReport;
+                pDevice->InputReportPending = FALSE;
+                haveReport = TRUE;
+            }
+            WdfSpinlockRelease(pDevice->InputReportLock);
+
+            if (!haveReport) {
+                //
+                // A concurrent ReadReport consumed the pending report after
+                // this request was dequeued.  Complete it with the report
+                // we just read; a duplicate is preferable to a lost request.
+                //
+                reportToSend = readReport;
+            }
+
             status = RequestCopyFromBuffer(request,
-                &readReport,
-                sizeof(readReport));
+                &reportToSend,
+                sizeof(reportToSend));
             WdfRequestComplete(request, status);
         }
 
