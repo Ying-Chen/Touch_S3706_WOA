@@ -35,13 +35,23 @@ Environment:
 //   TOUCH_DIAG_SKIP_SPB_OPEN 1 = do not open the I2C target at all.
 //
 #ifndef TOUCH_DIAG_SKIP_I2C
-#define TOUCH_DIAG_SKIP_I2C 1
+#define TOUCH_DIAG_SKIP_I2C 0
 #endif
 #ifndef TOUCH_DIAG_SKIP_RESET
 #define TOUCH_DIAG_SKIP_RESET 0
 #endif
 #ifndef TOUCH_DIAG_SKIP_SPB_OPEN
 #define TOUCH_DIAG_SKIP_SPB_OPEN 0
+#endif
+
+//
+// Diagnostic: how far the RMI4 init goes when TOUCH_DIAG_SKIP_I2C is 0.
+//   1 = page-select write only
+//   2 = page select + F12/F01 PDT reads
+//   3 = full init
+//
+#ifndef TOUCH_DIAG_I2C_STAGE
+#define TOUCH_DIAG_I2C_STAGE 1
 #endif
 
 /* RMI4 register bases for Synaptics S3706 (parsed at init) */
@@ -1740,6 +1750,10 @@ SpbDeviceOpen(
             status = st;
             goto exit;
         }
+#if TOUCH_DIAG_I2C_STAGE <= 1
+        status = STATUS_SUCCESS;
+        goto exit;
+#endif
         msleep(10);
 
         // F12 (2D touch) PDT @ 0xDD: query/cmd/ctrl/data
@@ -1771,6 +1785,11 @@ SpbDeviceOpen(
             status = STATUS_IO_DEVICE_ERROR;
             goto exit;
         }
+
+#if TOUCH_DIAG_I2C_STAGE <= 2
+        status = STATUS_SUCCESS;
+        goto exit;
+#endif
 
         // Leave sleep mode and tell the controller the host has configured
         // it. Both the Android driver (configuration_init) and rmi_f01 do

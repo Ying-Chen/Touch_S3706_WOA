@@ -235,17 +235,22 @@ Current switches in `driver/vhidmini.c`:
 
 - `TOUCH_DIAG_NO_IRQ=1`: disable the controller's F01 interrupt output and
   never call `WdfInterruptEnable`.
-- `TOUCH_DIAG_SKIP_I2C=1`: open the I2C target but perform no RMI4 I2C
-  transaction.
-- `TOUCH_DIAG_SKIP_RESET=0`: still toggle the reset GPIO.
-- `TOUCH_DIAG_SKIP_SPB_OPEN=0`: still open the I2C target.
+- `TOUCH_DIAG_SKIP_I2C=0`: open the I2C target and run the RMI4 init.
+- `TOUCH_DIAG_I2C_STAGE=1`: stop after the page-select write.
+- `TOUCH_DIAG_SKIP_RESET=0`: toggle the reset GPIO.
+- `TOUCH_DIAG_SKIP_SPB_OPEN=0`: open the I2C target.
 
-The current build therefore does the GPIO8 reset and opens the I2C target, but
-does no RMI4 I2C transaction and enables no interrupt. If it still hangs, set
-`TOUCH_DIAG_SKIP_RESET=1` to also remove the reset; if that still hangs, the
-issue is in the target open / driver start rather than the touch bus. Setting
-`TOUCH_DIAG_SKIP_SPB_OPEN=1` skips the target open too (HID/driver start only).
-Set all four switches to `0` for normal operation (or override with `/D...=0`).
+The previous `TOUCH_DIAG_SKIP_I2C=1` build (no RMI4 I2C, no IRQ) was stable, so
+the reset GPIO, I2C target open, HID device and driver start are ruled out. The
+current build adds exactly one I2C transaction: the page-select write
+(`0xFF = 0x00`). If it hangs, a single I2C write is enough to trigger the
+qci2c/QUP problem. If it is stable, raise `TOUCH_DIAG_I2C_STAGE` to 2 (adds
+F12/F01 PDT reads) and then 3 (full init). Keep `TOUCH_DIAG_NO_IRQ=1` until the
+I2C path is stable.
+
+`TOUCH_DIAG_SKIP_RESET=1` and `TOUCH_DIAG_SKIP_SPB_OPEN=1` remain available for
+further bisection. Set all switches to `0` for normal operation (or override
+with `/D...=0`). The older `SKIP_I2C=1` still means "perform no RMI4 I2C".
 
 ## Startup timeouts and WinPE
 
