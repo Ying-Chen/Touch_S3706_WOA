@@ -19,6 +19,7 @@ driver/
     syna_s3706.rc
     util.c
 inc/common.h
+tools/touchtester/            ARM64 Win32 paint/stress tester (no WDK)
 ```
 
 ## Build
@@ -291,10 +292,21 @@ applies.
 
 ## Not yet handled
 
+- Touch power rails are voted by the firmware PEP0 TSC1 `LPXC` entry
+  (`LDO7_C` and `LDO12_A`); the driver does not control them directly.
 - Panel power rails are still managed by the ACPI PEP0/ABD `_PS0`/`_PS3`
   path; no separate power-rail GPIO is exposed.
 - Runtime resolution query (F12 query max_x/max_y); 1080x2340 is hard-coded.
 - Firmware update / sleep / wake gestures.
+
+## Touch test application
+
+`tools/touchtester/` contains an ARM64 Win32 paint/stress tester built by
+`.github/workflows/build-touchtester.yml`. It uses no WDK, only MSVC and the
+Windows SDK. It draws every WM_TOUCH contact with its ID, records contact
+counts, press/release counts, full-release transitions and a 1..10 contact
+histogram, and runs a 30-second stress session with a summary. See
+`tools/touchtester/README.md` for the WinPE test procedure.
 
 ## Reference drivers
 

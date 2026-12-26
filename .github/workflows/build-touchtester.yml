@@ -1,0 +1,35 @@
+name: build-touchtester
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'tools/touchtester/**'
+      - '.github/workflows/build-touchtester.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build ARM64 touch tester
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $msbuild = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\amd64\MSBuild.exe' | Select-Object -First 1
+          if (-not $msbuild) { throw 'MSBuild not found' }
+          Write-Host "MSBuild: $msbuild"
+          & $msbuild tools\touchtester\touchtester.vcxproj /p:Configuration=Release /p:Platform=ARM64 /m /nologo /v:minimal
+          if ($LASTEXITCODE -ne 0) { throw "Build failed ($LASTEXITCODE)" }
+
+      - name: Upload touch tester
+        uses: actions/upload-artifact@v4
+        with:
+          name: touchtester-arm64
+          path: tools/touchtester/bin/ARM64/Release/touchtester.exe
+          if-no-files-found: error
+          retention-days: 90
