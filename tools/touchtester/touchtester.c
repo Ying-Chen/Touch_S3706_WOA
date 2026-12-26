@@ -188,7 +188,7 @@ static void draw_circle(DWORD id, int x, int y)
     DeleteObject(brush);
     DeleteObject(pen);
 
-    sprintf_s(label, sizeof(label), "ID %u", (unsigned id));
+    sprintf_s(label, sizeof(label), "ID %u", (unsigned)id);
     if (g_fontSmall != NULL)
         oldFont = SelectObject(g_memDC, g_fontSmall);
     SetBkMode(g_memDC, TRANSPARENT);
