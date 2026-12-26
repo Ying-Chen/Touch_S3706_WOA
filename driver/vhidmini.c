@@ -18,57 +18,6 @@ Environment:
 
 #include "vhidmini.h"
 
-//
-// Diagnostic switch: 1 = leave the controller's F01 INT output and the
-// WDF/GPIO interrupt disabled. Combine with the skips below for the
-// no-I2C/no-reset bisection. Set to 0 for normal operation (or override
-// with /DTOUCH_DIAG_NO_IRQ=0).
-//
-#ifndef TOUCH_DIAG_NO_IRQ
-#define TOUCH_DIAG_NO_IRQ 0
-#endif
-
-//
-// Further diagnostic skips (only meaningful for diagnostic builds):
-//   TOUCH_DIAG_SKIP_I2C   1 = open the I2C target but do no RMI4 transaction.
-//   TOUCH_DIAG_SKIP_RESET 1 = do not toggle the reset GPIO.
-//   TOUCH_DIAG_SKIP_SPB_OPEN 1 = do not open the I2C target at all.
-//
-#ifndef TOUCH_DIAG_SKIP_I2C
-#define TOUCH_DIAG_SKIP_I2C 0
-#endif
-#ifndef TOUCH_DIAG_SKIP_RESET
-#define TOUCH_DIAG_SKIP_RESET 0
-#endif
-#ifndef TOUCH_DIAG_SKIP_SPB_OPEN
-#define TOUCH_DIAG_SKIP_SPB_OPEN 0
-#endif
-
-//
-// Diagnostic: how far the RMI4 init goes when TOUCH_DIAG_SKIP_I2C is 0.
-//   1 = page-select write only
-//   2 = page select + F12/F01 PDT reads
-//   3 = full init
-//
-#ifndef TOUCH_DIAG_I2C_STAGE
-#define TOUCH_DIAG_I2C_STAGE 3
-#endif
-
-//
-// Volatile so the compiler cannot fold the diagnostic stage and mark the
-// remaining init code as unreachable (C4702 is treated as an error here).
-//
-volatile ULONG g_TouchDiagI2cStage = TOUCH_DIAG_I2C_STAGE;
-
-#if (TOUCH_DIAG_NO_IRQ || TOUCH_DIAG_SKIP_I2C || TOUCH_DIAG_SKIP_RESET || TOUCH_DIAG_SKIP_SPB_OPEN) && (TOUCH_DIAG_I2C_STAGE <= 2)
-//
-// The diagnostic stage early-return intentionally leaves the rest of the
-// init code unreachable for the optimizer. Do not fail the diagnostic build
-// on that (the normal build does not enable this pragma).
-//
-#pragma warning(disable: 4702)
-#endif
-
 /* RMI4 register bases for Synaptics S3706 (parsed at init) */
 BYTE g_F12_DataBase = 0;
 BYTE g_F01_DataBase = 0;
@@ -1792,12 +1741,6 @@ SpbDeviceOpen(
     _In_  PDEVICE_CONTEXT  pDevice
 )
 {
-#if TOUCH_DIAG_SKIP_SPB_OPEN
-    UNREFERENCED_PARAMETER(pDevice);
-    pDevice->SpbOpened = FALSE;
-    pDevice->TouchIrqEnabled = FALSE;
-    return STATUS_SUCCESS;
-#else
     WDF_IO_TARGET_OPEN_PARAMS  openParams;
     NTSTATUS status;
     DECLARE_UNICODE_STRING_SIZE(DevicePath, RESOURCE_HUB_PATH_SIZE);
@@ -1830,15 +1773,12 @@ SpbDeviceOpen(
     pDevice->SpbOpened = TRUE;
     pDevice->TouchIrqEnabled = FALSE;
 
-#if !TOUCH_DIAG_SKIP_RESET
     status = SetResetGpio(pDevice);
     if (!NT_SUCCESS(status))
     {
         goto exit;
     }
-#endif
 
-#if !TOUCH_DIAG_SKIP_I2C
     //
     // RMI4 (Synaptics S3706) initialization
     //
@@ -1861,10 +1801,6 @@ SpbDeviceOpen(
         st = SpbDeviceWrite(pDevice, w, 2);
         if (!NT_SUCCESS(st)) {
             status = st;
-            goto exit;
-        }
-        if (g_TouchDiagI2cStage <= 1) {
-            status = STATUS_SUCCESS;
             goto exit;
         }
         msleep(10);
@@ -1896,11 +1832,6 @@ SpbDeviceOpen(
         // touch device that never reports.
         if (!g_F12_DataBase || !g_F01_DataBase || !g_F01_Ctrl00) {
             status = STATUS_IO_DEVICE_ERROR;
-            goto exit;
-        }
-
-        if (g_TouchDiagI2cStage <= 2) {
-            status = STATUS_SUCCESS;
             goto exit;
         }
 
@@ -1945,44 +1876,27 @@ SpbDeviceOpen(
 
         // Write the F01 interrupt-control register.
         w[0] = g_F01_Ctrl01;
-#if TOUCH_DIAG_NO_IRQ
-        // Diagnostic: keep the controller's own INT output disabled; the
-        // WDF/GPIO interrupt is also not enabled below.
-        w[1] = 0x00;
-#else
         // Enable only the F12 absolute-touch source. The previous 0x7F
         // enabled every RMI source (relative data, buttons, health), none
         // of which this driver services.
         w[1] = RMI_F01_IRQ_TOUCH;
-#endif
         st = SpbDeviceWrite(pDevice, w, 2);
         if (!NT_SUCCESS(st)) {
             status = st;
             goto exit;
         }
-#if !TOUCH_DIAG_NO_IRQ
         pDevice->TouchIrqEnabled = TRUE;
-#endif
     }
-#else
-    g_F12_DataBase = 0;
-    g_F01_DataBase = 0;
-    g_F01_Ctrl00   = 0;
-    g_F01_Ctrl01   = 0;
-    pDevice->ReportDescriptor = G_DefaultReportDescriptor;
-#endif
 
     // Enable the interrupt only when the ACPI GpioInt was translated.
-#if !TOUCH_DIAG_NO_IRQ && !TOUCH_DIAG_SKIP_I2C && !TOUCH_DIAG_SKIP_RESET
     if (pDevice->Interrupt != NULL) {
         WdfInterruptEnable(pDevice->Interrupt);
     }
-#endif
 
 exit:
     return status;
-#endif
 }
+
 VOID
 SpbDeviceClose(
     _In_  PDEVICE_CONTEXT  pDevice

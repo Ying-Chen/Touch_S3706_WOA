@@ -4,6 +4,10 @@ Derived from the S3910 vhidmini project (`Shandorman` / `jiganomegsdfdf`), which
 is itself based on Microsoft's `vhidmini2` sample. The transport layer was
 converted from TCM 2.0 to **RMI4** to match the S3706 silicon.
 
+Status: touch input and release have been verified on OPPO K5 (op4aa7) with
+the DSDT/PEP I2C8 + touch LDO fix. The temporary diagnostic switches have been
+removed.
+
 ## Layout
 
 ```
@@ -229,8 +233,7 @@ register before closing the I2C target.
 
 Note: the start-up hang was fixed in the DSDT/PEP resource tables, not in the
 ISR: the missing I2C8 QUP entry (clocks/NoC/pinmux) and the TSC1 touch LDO votes
-were added to the firmware. The no-interrupt builds are now stable. These ISR
-hardening changes remain in place for the normal build.
+were added to the firmware. These ISR hardening changes remain in place.
 
 ### Release-report delivery
 
@@ -256,32 +259,6 @@ contact active.
 The Synaptics Windows references (`s3910`, `atoll`) send exactly this leave
 point, so the `attention == 0` path now reports one leave point with Contact
 Count 1 instead of an empty report.
-
-### Diagnostic build (temporary)
-
-Current switches in `driver/vhidmini.c`:
-
-- `TOUCH_DIAG_NO_IRQ=0`: normal mode; enable the F01 touch interrupt and
-  `WdfInterruptEnable`.
-- `TOUCH_DIAG_SKIP_I2C=0`: open the I2C target and run the RMI4 init.
-- `TOUCH_DIAG_I2C_STAGE=3`: full RMI4 init.
-- `TOUCH_DIAG_SKIP_RESET=0`: toggle the reset GPIO.
-- `TOUCH_DIAG_SKIP_SPB_OPEN=0`: open the I2C target.
-
-The `TOUCH_DIAG_SKIP_I2C=1` build (no RMI4 I2C, no IRQ), the stage 1 build
-(page-select write only) and the stage 3 build (full RMI4 init, no IRQ) are all
-stable with the fixed firmware; stage 3 showed no yellow mark, so the full RMI4
-init succeeded. The current build enables the F01 touch interrupt and
-`WdfInterruptEnable`; touch now works, and the release-report delivery fix
-above is included. The diagnostic switches can be removed after the stress
-tests pass. If the system hangs again, set `TOUCH_DIAG_NO_IRQ=1` to return to
-the no-interrupt build.
-
-`TOUCH_DIAG_SKIP_RESET=1` and `TOUCH_DIAG_SKIP_SPB_OPEN=1` remain available for
-further bisection. For normal operation set `TOUCH_DIAG_NO_IRQ` and all
-`TOUCH_DIAG_SKIP_*` switches to `0`, and set `TOUCH_DIAG_I2C_STAGE` to `3`
-(`3` is the full init; `0` is not a valid stage). The older `SKIP_I2C=1`
-still means "perform no RMI4 I2C".
 
 ## Startup timeouts and WinPE
 
