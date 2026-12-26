@@ -25,7 +25,7 @@ Environment:
 // with /DTOUCH_DIAG_NO_IRQ=0).
 //
 #ifndef TOUCH_DIAG_NO_IRQ
-#define TOUCH_DIAG_NO_IRQ 1
+#define TOUCH_DIAG_NO_IRQ 0
 #endif
 
 //

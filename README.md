@@ -234,19 +234,20 @@ hardening changes remain in place for the normal build.
 
 Current switches in `driver/vhidmini.c`:
 
-- `TOUCH_DIAG_NO_IRQ=1`: disable the controller's F01 interrupt output and
-  never call `WdfInterruptEnable`.
+- `TOUCH_DIAG_NO_IRQ=0`: normal mode; enable the F01 touch interrupt and
+  `WdfInterruptEnable`.
 - `TOUCH_DIAG_SKIP_I2C=0`: open the I2C target and run the RMI4 init.
-- `TOUCH_DIAG_I2C_STAGE=3`: full RMI4 init (still no interrupts).
+- `TOUCH_DIAG_I2C_STAGE=3`: full RMI4 init.
 - `TOUCH_DIAG_SKIP_RESET=0`: toggle the reset GPIO.
 - `TOUCH_DIAG_SKIP_SPB_OPEN=0`: open the I2C target.
 
-The `TOUCH_DIAG_SKIP_I2C=1` build (no RMI4 I2C, no IRQ) and the stage 1 build
-(page-select write only) are stable with the fixed firmware. The current build
-runs the full RMI4 init (PDT parsing, F01 configured, pending clear, F01
-control write) but still leaves both the controller's INT output and the WDF
-interrupt disabled. If this is stable and shows no yellow mark, set
-`TOUCH_DIAG_NO_IRQ=0` to enable the interrupt and test the actual touch.
+The `TOUCH_DIAG_SKIP_I2C=1` build (no RMI4 I2C, no IRQ), the stage 1 build
+(page-select write only) and the stage 3 build (full RMI4 init, no IRQ) are all
+stable with the fixed firmware; stage 3 showed no yellow mark, so the full RMI4
+init succeeded. The current build enables the F01 touch interrupt and
+`WdfInterruptEnable` for the first time. If touch reports, these diagnostic
+switches can be removed. If the system hangs again, set `TOUCH_DIAG_NO_IRQ=1`
+to return to the no-interrupt build.
 
 `TOUCH_DIAG_SKIP_RESET=1` and `TOUCH_DIAG_SKIP_SPB_OPEN=1` remain available for
 further bisection. For normal operation set `TOUCH_DIAG_NO_IRQ` and all
