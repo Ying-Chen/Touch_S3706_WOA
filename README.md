@@ -6,7 +6,8 @@ converted from TCM 2.0 to **RMI4** to match the S3706 silicon.
 
 Status: touch input and release have been verified on OPPO K5 (op4aa7) with
 the DSDT/PEP I2C8 + touch LDO fix. The temporary diagnostic switches have been
-removed.
+removed. This revision also removes the F01 touch-status gate before the F12
+read; that change still needs an on-device retest.
 
 ## Layout
 
@@ -198,7 +199,7 @@ write F01_CTRL_BASE+1 = 0x04     ; enable only the F12 absolute-touch source
 Interrupt:
 
 ```
-read  F01_DATA_BASE, 2 bytes             ; clear; check interrupt status bit 2
+read  F01_DATA_BASE, 2 bytes             ; clear only; do not gate F12 on status
 read  F12_DATA_BASE+3, 2 bytes           ; attention bitmap (10 slots)
 read  F12_DATA_BASE, 8 * max(1, slots)   ; ALWAYS; also clears the F12 interrupt
 for slot in 0..highest_set:
@@ -212,7 +213,7 @@ for slot in 0..highest_set:
 
 The TSC1 GpioInt is level-triggered (ActiveLow). A level interrupt must be
 acknowledged in the device on every invocation, otherwise the GPIO line stays
-asserted and the ISR runs back-to-back. Three bugs could keep it asserted:
+asserted and the ISR runs back-to-back. Four bugs could keep it asserted:
 
 1. The ISR skipped the F12 data read whenever the attention bitmap was zero
    (the finger-release case). The Android driver always reads at least one
@@ -224,12 +225,14 @@ asserted and the ISR runs back-to-back. Three bugs could keep it asserted:
    driver and Linux `rmi_f01` set bit 7 of F01 control 0 (and clear the sleep
    bits) before enabling interrupts. Without it the controller can remain
    "unconfigured" and hold the attention line asserted.
+4. The ISR returned early when the F01 touch interrupt-status bit was clear,
+   without reading F12. The F12 read is what acknowledges the level touch
+   interrupt; this early return could leave GpioInt asserted and loop the ISR.
+   The F01 status bit no longer gates the F12 read.
 
-The ISR also now returns `FALSE` when the F01/F12 reads fail or the interrupt
-source is not the enabled touch bit, instead of always claiming the
-interrupt. This prevents a failed I2C read from turning into a claimed
-interrupt loop. On D0 exit the driver writes 0 to the F01 interrupt control
-register before closing the I2C target.
+The ISR still returns `FALSE` when the F01/F12 reads fail, so a failed I2C
+access is not claimed as a serviced interrupt. On D0 exit the driver writes 0
+to the F01 interrupt control register before closing the I2C target.
 
 Note: the start-up hang was fixed in the DSDT/PEP resource tables, not in the
 ISR: the missing I2C8 QUP entry (clocks/NoC/pinmux) and the TSC1 touch LDO votes

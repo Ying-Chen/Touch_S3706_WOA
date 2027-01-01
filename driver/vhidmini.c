@@ -1615,12 +1615,14 @@ OnInterruptIsr(
             return FALSE;
         }
 
-        // Only the F12 absolute-touch bit is enabled at start. If the
-        // device latched anything else, leave it unclaimed rather than
-        // looping on a source this driver does not service.
-        if (((f01 >> 8) & RMI_F01_IRQ_TOUCH) == 0) {
-            return FALSE;
-        }
+        //
+        // Do not gate the F12 read on the F01 touch interrupt-status bit.
+        // GpioInt is level-triggered: if the F01 status bit is stale or not
+        // set for a release, returning here would leave the F12 attention
+        // line asserted and the ISR would be entered back-to-back forever.
+        // Reading F12 below is what actually acknowledges and clears the
+        // touch interrupt.
+        //
 
         // F12 attention = data_base + 3 (2 bytes, bits[9:0] = finger slots)
         addr = g_F12_DataBase + 3;
